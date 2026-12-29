@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Сортировка RAW: закрытые глаза и расфокус.
+
+Установка:  pip install rawpy mediapipe opencv-contrib-python pillow numpy
+Запуск:     python raw_sorter.py                  (откроется выбор папки)
+            python raw_sorter.py ПАПКА --dry-run  (только отчёт)
+"""
+import argparse
+import csv
+import io
+import shutil
+import sys
+import threading
+import urllib.request
+from pathlib import Path
+
+import cv2
+import mediapipe as mp
+import numpy as np
+import rawpy
+from PIL import Image, ImageOps
+
+RAW_EXT = {".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".sr2", ".raf", ".orf",
+           ".rw2", ".pef", ".dng", ".srw", ".3fr", ".iiq", ".rwl"}
+FOCUS_RATIO = 0.6  # лицо "в резкости", если не хуже 60% от самого резкого
+CLOSED_DIR, BLUR_DIR = "_закрытые_глаза", "_расфокус"
+SIMILAR_DIR = "_похожие"
+PAUSE = threading.Event()  # кнопка «Пауза»
+STOP = threading.Event()  # окно включает его кнопкой «Остановить»
+MOTION_DIR, MOUTH_DIR, CROP_DIR = "_смаз", "_открытый_рот", "_обрезанное_лицо"
+MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
+             "face_landmarker/float16/1/face_landmarker.task")
+MODEL_PATH = Path(__file__).with_name("face_landmarker.task")
+FINDER_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/"
+              "face_detection_yunet/face_detection_yunet_2023mar.onnx")
+FINDER_PATH = Path(__file__).with_name("face_detection_yunet.onnx")
+
+
+def embedded_jpeg(path):
+    """Запасной способ: самый большой JPEG внутри RAW, без библиотеки rawpy."""
+    data = path.read_bytes()
+    best, best_size, pos = None, 0, data.find(b"\xff\xd8\xff")
+    while pos != -1:
+        try:
+            with Image.open(io.BytesIO(data[pos:pos + 40_000_000])) as img:
+                if img.width * img.height > best_size:
+                    best, best_size = pos, img.width * img.height
+        except Exception:
+            pass  # случайное совпадение байтов или неподдерживаемый JPEG
+        pos = data.find(b"\xff\xd8\xff", pos + 3)
+    if best is None or best_size < 1_000_000:
+        raise ValueError(f"нет пригодного превью, размер файла {len(data)} байт, "
+                         f"начало {data[:4].hex()}")
+    img = Image.open(io.BytesIO(data[best:best + 40_000_000]))
+    img.load()
+    angle = {3: 180, 6: 270, 8: 90}.get(tiff_orientation(data))
+    if angle:
+        img = img.rotate(angle, expand=True)
+    img = img.convert("RGB")
+    return np.array(img)
+
+
+def tiff_orientation(data):
+    """Поворот кадра из заголовка TIFF (ARW, NEF, DNG и т. п.)."""
+    order = {b"II": "little", b"MM": "big"}.get(data[:2])
+    if not order:
+        return 1
+    num = lambda at, n: int.from_bytes(data[at:at + n], order)
+    ifd = num(4, 4)
+    for i in range(num(ifd, 2)):
+        entry = ifd + 2 + i * 12
+        if num(entry, 2) == 274:
+            return num(entry + 8, 2)
+    return 1
+
+
+JPEG_EXT = {".jpg", ".jpeg"}
+
+
+def list_photos(folder):
+    """RAW и отдельные JPEG. JPEG в паре с RAW отдельно не проверяется: он переносится вместе с ним."""
+    photos = [p for p in folder.iterdir() if p.is_file()]
+    raws = [p for p in photos if p.suffix.lower() in RAW_EXT]
+    paired = {p.stem.lower() for p in raws}
+    jpegs = [p for p in photos if p.suffix.lower() in JPEG_EXT and p.stem.lower() not in paired]
+    return sorted(raws + jpegs)
+
+
+def load_image(path):
+    if path.suffix.lower() in JPEG_EXT:
+        with Image.open(path) as img:
+            return np.array(ImageOps.exif_transpose(img).convert("RGB"))
+    try:
+        return load_with_rawpy(path)
+    except rawpy.LibRawError:
+        return embedded_jpeg(path)
+
+
+def load_with_rawpy(path):
+    """Берёт встроенное превью из RAW, а если оно мелкое или его нет, проявляет RAW."""
+    with rawpy.imread(str(path)) as raw:
+        flip = raw.sizes.flip
+        try:
+            thumb = raw.extract_thumb()
+            if thumb.format == rawpy.ThumbFormat.JPEG:
+                img = Image.open(io.BytesIO(thumb.data))
+                if max(img.size) >= 1500:
+                    if img.getexif().get(274, 1) != 1:
+                        img = ImageOps.exif_transpose(img)
+                    elif flip in (3, 5, 6) and img.width > img.height:
+                        img = img.rotate({3: 180, 5: 90, 6: 270}[flip], expand=True)
+                    img = img.convert("RGB")
+                    return np.array(img)
+        except (rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError):
+            pass
+        img = Image.fromarray(raw.postprocess(use_camera_wb=True))
+        return np.array(img)
+
+
+def download(url, path):
+    if not path.exists():
+        print(f"Скачиваю модель (один раз): {path.name}")
+        tmp = path.with_suffix(".part")
+        urllib.request.urlretrieve(url, tmp)
+        tmp.rename(path)
+
+
+def make_detector():
+    """Два шага: поиск лиц на всём кадре и разбор глаз на крупном вырезе."""
+    download(FINDER_URL, FINDER_PATH)
+    download(MODEL_URL, MODEL_PATH)
+    finder = cv2.FaceDetectorYN.create(str(FINDER_PATH), "", (320, 320), 0.7)
+    vision = mp.tasks.vision
+    options = vision.FaceLandmarkerOptions(
+        # буфер вместо пути: не ломается на русских именах папок в Windows
+        base_options=mp.tasks.BaseOptions(model_asset_buffer=MODEL_PATH.read_bytes()),
+        num_faces=1,
+        output_face_blendshapes=True)
+    return finder, vision.FaceLandmarker.create_from_options(options)
+
+
+def laplacian(gray):
+    return cv2.Laplacian(gray, cv2.CV_64F).var()
+
+
+def find_faces(rgb, finder):
+    """Рамки лиц (x, y, ширина, высота) в координатах полного кадра."""
+    h, w = rgb.shape[:2]
+    scale = min(1.0, 2000 / max(h, w))
+    small = cv2.resize(rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    finder.setInputSize((small.shape[1], small.shape[0]))
+    _, found = finder.detect(cv2.cvtColor(small, cv2.COLOR_RGB2BGR))
+    return [] if found is None else [[v / scale for v in f[:4]] for f in found]
+
+
+def face_state(rgb, box, landmarker):
+    """Оценки мимики лица или None, если разобрать его не удалось."""
+    x, y, bw, bh = box
+    cx, cy, half = x + bw / 2, y + bh / 2, max(bw, bh)
+    crop = rgb[max(int(cy - half), 0):int(cy + half), max(int(cx - half), 0):int(cx + half)]
+    crop = np.ascontiguousarray(cv2.resize(crop, (512, 512), interpolation=cv2.INTER_CUBIC))
+    result = landmarker.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=crop))
+    if not result.face_blendshapes:
+        return None
+    return {s.category_name: s.score for s in result.face_blendshapes[0]}
+
+
+def is_cropped(box, width, height):
+    """Лицо касается края кадра."""
+    x, y, bw, bh = box
+    margin = bw * 0.05
+    return x <= margin or y <= margin or x + bw >= width - margin or y + bh >= height - margin
+
+
+def motion_score(gray, box):
+    """0..1: насколько контуры вокруг лица вытянуты в одном направлении."""
+    x, y, bw, bh = box
+    area = gray[max(int(y - bh), 0):int(y + 3 * bh), max(int(x - bw), 0):int(x + 2 * bw)]
+    area = cv2.resize(area, (384, 512), interpolation=cv2.INTER_AREA).astype(np.float32)
+    gx, gy = cv2.Sobel(area, cv2.CV_32F, 1, 0), cv2.Sobel(area, cv2.CV_32F, 0, 1)
+    xx, yy, xy = float(np.sum(gx * gx)), float(np.sum(gy * gy)), float(np.sum(gx * gy))
+    return float(np.hypot(xx - yy, 2 * xy) / (xx + yy + 1e-6))
+
+
+def analyze(rgb, detector, blink_limit):
+    """Возвращает (глаза_закрыты, резкость, число_лиц, ширина_лица, глаза_проверены)."""
+    finder, landmarker = detector
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    h, w = gray.shape
+    faces = find_faces(rgb, finder)
+
+    if faces:
+        biggest = max(f[2] for f in faces)
+        measured = []
+        for box in [f for f in faces if f[2] >= biggest * 0.25]:  # совсем мелкий фон не нужен
+            x, y, bw, bh = box
+            face = gray[max(int(y), 0):int(y + bh), max(int(x), 0):int(x + bw)]
+            value = laplacian(cv2.resize(face, (256, 256), interpolation=cv2.INTER_AREA))
+            measured.append((value, box))
+        sharp = max(v for v, _ in measured)
+        # глаза проверяем только у тех, кто в резкости
+        in_focus = [box for v, box in measured if v >= sharp * FOCUS_RATIO]
+        states = [s for s in (face_state(rgb, b, landmarker) for b in in_focus) if s]
+        closed = any(min(s["eyeBlinkLeft"], s["eyeBlinkRight"]) > blink_limit for s in states)
+        # открытый рот без улыбки: смех не считаем браком
+        mouth = max((s["jawOpen"] for s in states
+                     if (s["mouthSmileLeft"] + s["mouthSmileRight"]) / 2 < 0.4), default=0.0)
+        best_box = max(measured, key=lambda m: m[0])[1]
+        extra = dict(mouth=mouth, motion=motion_score(gray, best_box),
+                     cropped=any(is_cropped(b, w, h) for b in in_focus))
+        return closed, float(sharp), len(faces), int(biggest), len(states), extra
+
+    # без лиц: оцениваем самые резкие участки кадра
+    small = cv2.resize(gray, (1600, max(int(1600 * h / w), 8)), interpolation=cv2.INTER_AREA)
+    tiles = [laplacian(t) for row in np.array_split(small, 8)
+             for t in np.array_split(row, 8, axis=1)]
+    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(mouth=0.0, motion=0.0, cropped=False)
+
+
+def signature(rgb):
+    """Уменьшенный отпечаток кадра для сравнения соседних снимков."""
+    small = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), (64, 64),
+                       interpolation=cv2.INTER_AREA).astype(np.float32)
+    return (small - small.mean()) / (small.std() + 1e-6)
+
+
+def move_with_sidecars(path, target_dir, copy):
+    """Переносит RAW вместе с одноимёнными XMP и JPEG, ничего не перезаписывая."""
+    related = [p for p in path.parent.iterdir()
+               if p.is_file() and p != path and p.stem == path.stem
+               and p.suffix.lower() in {".xmp", ".jpg", ".jpeg"}]
+    target_dir.mkdir(exist_ok=True)
+    for src in [path, *related]:
+        dst = target_dir / src.name
+        if dst.exists():
+            print(f"  уже есть, пропускаю: {dst.name}")
+            continue
+        (shutil.copy2 if copy else shutil.move)(str(src), str(dst))
+
+
+def pick_folder():
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    folder = filedialog.askdirectory(title="Папка с RAW")
+    root.destroy()
+    return folder
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("folder", nargs="?")
+    ap.add_argument("--blink", type=float, default=0.5, help="порог закрытых глаз, 0..1")
+    ap.add_argument("--face-sharp", type=float, default=20, help="порог резкости лица")
+    ap.add_argument("--scene-sharp", type=float, default=30, help="порог резкости без лиц")
+    ap.add_argument("--copy", action="store_true", help="копировать, а не перемещать")
+    ap.add_argument("--dry-run", action="store_true", help="только отчёт")
+    ap.add_argument("--focus-ratio", type=float, default=FOCUS_RATIO,
+                    help="кого считать резким, 0..1 от самого резкого лица")
+    ap.add_argument("--similar", type=float, default=0.9,
+                    help="порог похожести соседних кадров 0..1, 0 = не искать серии")
+    ap.add_argument("--mouth", type=float, default=0.3, help="порог открытого рта, 0 = выкл.")
+    ap.add_argument("--motion", type=float, default=0.35, help="порог смаза, 0 = выкл.")
+    ap.add_argument("--no-crop", action="store_true", help="не искать обрезанные лица")
+    args = ap.parse_args()
+    globals()["FOCUS_RATIO"] = args.focus_ratio
+
+    chosen = args.folder or pick_folder()
+    if not chosen or not Path(chosen).is_dir():
+        sys.exit("Папка не выбрана или не существует.")
+    folder = Path(chosen)
+    files = list_photos(folder)
+    if not files:
+        sys.exit("Фотографии (RAW или JPEG) не найдены.")
+
+    detector = make_detector()
+    frames, previous, series = [], None, 0
+    for i, path in enumerate(files, 1):
+        if PAUSE.is_set() and not STOP.is_set():
+            print(f"Пауза: проверено {i - 1} из {len(files)}.")
+            while PAUSE.is_set() and not STOP.is_set():
+                STOP.wait(0.3)  # ждём, не нагружая процессор
+        if STOP.is_set():
+            print(f"Остановлено: проверено {i - 1} из {len(files)}. Раскладываю проверенное...")
+            break
+        try:
+            rgb = load_image(path)
+            current = signature(rgb)
+            alike = float(np.mean(previous * current)) if previous is not None else 0.0
+            previous = current
+            if not (args.similar and alike >= args.similar):
+                series += 1
+            closed, sharp, count, width, checked, extra = analyze(rgb, detector, args.blink)
+            blurred = sharp < (args.face_sharp if count else args.scene_sharp)
+            # размытое лицо важнее: по нему глаза определяются ненадёжно
+            # смаз ищем только среди мягких кадров, иначе мешают полосы на фоне и одежде
+            moved = bool(args.motion and count and extra["motion"] > args.motion
+                         and sharp < args.face_sharp * 3)
+            target = (MOTION_DIR if moved else
+                      BLUR_DIR if blurred else
+                      CLOSED_DIR if closed else
+                      MOUTH_DIR if args.mouth and extra["mouth"] > args.mouth else
+                      CROP_DIR if extra["cropped"] and not args.no_crop else "")
+            frames.append(dict(path=path, series=series, alike=alike, count=count, width=width,
+                               checked=checked, closed=closed, sharp=sharp, target=target, **extra))
+            print(f"[{i}/{len(files)}] {path.name}: серия {series}, лиц {count}, резкость {sharp:.0f}")
+        except Exception as e:
+            previous = None
+            frames.append(dict(path=path, error=str(e)))
+            print(f"[{i}/{len(files)}] {path.name}: ошибка: {e}")
+
+    # в каждой серии из хороших кадров остаётся один лучший
+    if args.similar:
+        groups = {}
+        for f in frames:
+            if f.get("target") == "":
+                groups.setdefault(f["series"], []).append(f)
+        for group in groups.values():
+            best = max(group, key=lambda f: (f["checked"], f["sharp"]))
+            for f in group:
+                if f is not best:
+                    f["target"] = SIMILAR_DIR
+
+    number = lambda value: f"{value:.2f}".replace(".", ",")
+    with open(folder / "sort_report.csv", "w", newline="", encoding="utf-8-sig") as out:
+        report = csv.writer(out, delimiter=";")
+        report.writerow(["файл", "серия", "похожесть", "лиц", "ширина лица",
+                         "глаза проверены", "глаза закрыты", "резкость", "рот", "смаз",
+                         "лицо обрезано", "решение"])
+        for f in frames:
+            if "error" in f:
+                report.writerow([f["path"].name, *[""] * 10, "ошибка: " + f["error"]])
+                continue
+            if f["target"] and not args.dry_run:
+                move_with_sidecars(f["path"], folder / f["target"], args.copy)
+            report.writerow([f["path"].name, f["series"], number(f["alike"]), f["count"],
+                             f["width"], f["checked"], f["closed"], number(f["sharp"]),
+                             number(f["mouth"]), number(f["motion"]), f["cropped"],
+                             f["target"] or "оставлено"])
+
+
+if __name__ == "__main__":
+    main()

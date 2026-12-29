@@ -1,0 +1,528 @@
+"""Современное окно для raw_sorter.py. Установка: python -m pip install PySide6"""
+import csv
+import json
+import subprocess
+import math
+import sys
+import threading
+import traceback
+from collections import Counter
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+                               QScrollArea, QSlider, QVBoxLayout, QWidget)
+import i18n
+from i18n import tr
+
+NAME = "SMAZ (by Alexei Svetlov)"
+MAIL = "alexei.svetlov@gmail.com"
+SETTINGS = Path(__file__).with_name("settings.json")
+
+STYLE = """
+QWidget { font-family: 'Segoe UI', 'Noto Sans'; font-size: 13px; color: #111a3a; }
+QWidget#page { background: #eaf1fb; }
+QFrame#card { background: #f9fbff; border: 1px solid #dbe5f5; border-radius: 14px; }
+QFrame#row { background: white; border-radius: 10px; }
+QLabel#h1 { font-size: 22px; font-weight: 700; }
+QLabel#h2 { font-size: 15px; font-weight: 700; }
+QLabel#value { background: #f0f4fd; border: 1px solid #d5def2; border-radius: 8px; font-weight: 700; }
+QLineEdit, QPlainTextEdit { background: white; border: 1px solid #cfdaf0; border-radius: 10px; padding: 8px; }
+QPushButton { background: white; border: 1px solid #3552e0; border-radius: 10px; padding: 10px 26px; font-weight: 700; }
+QPushButton#go { color: white; border: none; padding: 13px 44px;
+  background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #3b72f6, stop:1 #7b45f0); }
+QPushButton:disabled { color: #9aa3b8; border: 1px solid #c3ccdd; background: #eef1f7; }
+"""
+
+# ключ, название, мин, макс, по умолчанию, знаков, цвет, описание, вправо, влево
+SLIDERS = [
+    ("blink", "Закрытые глаза", 0, .9, .5, 2, "#e11d2e", "Насколько уверенно глаза должны быть закрыты",
+     "Вправо: только полностью закрытые", "Влево: даже прикрытые и прищуренные"),
+    ("face-sharp", "Размытое лицо", 0, 95, 80, 0, "#06b6d4", "Насколько размытым должно быть лицо",
+     "Вправо: только сильно размытые", "Влево: даже слегка мягкие"),
+    ("focus-ratio", "Кого считать резким", 0, 1, .6, 2, "#16a34a", "У кого в кадре проверять глаза",
+     "Вправо: только у самых резких лиц", "Влево: также у чуть размытых лиц"),
+    ("similar", "Похожесть серии", 0, 1, .9, 2, "#9333ea", "Какие соседние кадры считать серией (0 = выкл.)",
+     "Вправо: только почти одинаковые кадры", "Влево: в серию попадут и менее похожие"),
+    ("mouth", "Открытый рот", 0, .7, .3, 2, "#f59e0b", "Насколько открыт рот без улыбки (0 = выкл.)",
+     "Вправо: только широко открытый рот", "Влево: даже слегка приоткрытый"),
+    ("motion", "Смаз от движения", 0, .8, .35, 2, "#2563eb", "Размытие в одном направлении (0 = выкл.)",
+     "Вправо: только явный смаз", "Влево: чаще находит смаз и чаще ошибается"),
+]
+
+
+def label(text, name="", parent=None):
+    w = QLabel(text, parent)
+    w.setObjectName(name)
+    return w
+
+
+def card(parent_layout):
+    frame = QFrame()
+    frame.setObjectName("card")
+    parent_layout.addWidget(frame)
+    box = QVBoxLayout(frame)
+    box.setContentsMargins(16, 12, 16, 12)
+    return box
+
+
+def put(widget, text):
+    """Ставит переведённый текст и запоминает русский оригинал."""
+    widget.setProperty("ru", text)
+    widget.setText(tr(text))
+
+
+class Icon(QWidget):
+    """Маленькая картинка справа от ползунка."""
+    def __init__(self, kind, color):
+        super().__init__()
+        self.kind, self.color = kind, QColor(color)
+        self.setFixedSize(116, 46)
+        self.level = 0.0  # положение ползунка 0..1
+        self.anim = QVariantAnimation(self, duration=180)
+        self.anim.valueChanged.connect(self.redraw)
+
+    def redraw(self, level):
+        self.level = level
+        self.update()
+
+    def animate(self, level):
+        self.anim.stop()
+        self.anim.setStartValue(float(self.level))
+        self.anim.setEndValue(float(level))
+        self.anim.start()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        soft = QColor(self.color)
+        soft.setAlpha(28)
+        p.setPen(Qt.NoPen)
+        p.setBrush(soft)
+        p.drawRoundedRect(self.rect(), 10, 10)
+        pen = QPen(self.color, 3, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        k = self.kind
+        if k == "blink":  # чем выше порог, тем сильнее закрыт глаз
+            opened = 1 - self.level
+            top, bottom = 23 - 17 * opened + 7 * (1 - opened), 23 + 17 * opened + 7 * (1 - opened)
+            eye = QPainterPath(QPointF(32, 23))
+            eye.quadTo(58, top, 84, 23)
+            eye.quadTo(58, bottom, 32, 23)
+            p.drawPath(eye)
+            if opened > 0.15:  # зрачок прячется под веком
+                p.save()
+                p.setClipPath(eye)
+                p.setBrush(self.color)
+                p.drawEllipse(QPointF(58, 23), 6, 6)
+                p.restore()
+            else:  # ресницы у закрытого глаза
+                for x, y in ((44, 28), (58, 30), (72, 28)):
+                    p.drawLine(x, y, x + (x - 58) // 4, y + 6)
+        elif k == "mouth":
+            gap = 2 + 30 * self.level
+            lips = QPainterPath(QPointF(36, 20))
+            lips.quadTo(58, 20 - gap * 0.35, 80, 20)
+            lips.quadTo(58, 20 + gap, 36, 20)
+            p.setBrush(self.color)
+            p.drawPath(lips)
+        elif k == "face-sharp":  # вправо: значок размытее
+            radius = 6 * self.level
+            if radius < 0.3:
+                self.face(p, 0, 0, 255)
+            else:  # несколько полупрозрачных копий дают размытие
+                for r in (radius, radius / 2):
+                    for i in range(8):
+                        angle = math.tau * i / 8
+                        self.face(p, r * math.cos(angle), r * math.sin(angle), 30)
+        elif k == "focus-ratio":  # вправо: второй человек размывается и не проверяется
+            self.person(p, 42, 0, 255)
+            radius = 5 * self.level
+            if radius < 0.3:
+                self.person(p, 76, 0, 255)
+            else:
+                for i in range(8):
+                    angle = math.tau * i / 8
+                    self.person(p, 76 + radius * math.cos(angle), radius * math.sin(angle),
+                                int(70 - 45 * self.level))
+        elif k == "similar":
+            for i in range(3):
+                p.drawRoundedRect(QRectF(34 + i * 14, 8 + i * 3, 24, 26), 5, 5)
+        else:  # смаз: чем правее ползунок, тем длиннее след
+            shift = 34 * self.level
+            for i in range(6, 0, -1):
+                self.face(p, shift / 2 - shift * i / 6, 0, int(90 - i * 11))
+            self.face(p, shift / 2, 0, 255)
+
+    def person(self, p, x, dy, alpha):
+        color = QColor(self.color)
+        color.setAlpha(alpha)
+        p.setPen(QPen(color, 3, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(x, 16 + dy), 7, 7)
+        p.drawArc(QRectF(x - 13, 27 + dy, 26, 24), 20 * 16, 140 * 16)
+
+    def face(self, p, dx, dy, alpha):
+        color = QColor(self.color)
+        color.setAlpha(alpha)
+        p.setPen(QPen(color, 2.5, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(58 + dx, 23 + dy), 16, 16)
+        p.drawArc(QRectF(50 + dx, 19 + dy, 16, 13), 210 * 16, 120 * 16)
+        p.drawPoint(QPointF(52 + dx, 19 + dy))
+        p.drawPoint(QPointF(64 + dx, 19 + dy))
+
+
+class Signals(QObject):
+    log = Signal(str)
+    done = Signal(str)
+
+
+class Writer:
+    def __init__(self, signal):
+        self.signal = signal
+
+    def write(self, text):
+        self.signal.emit(text)
+
+    def flush(self):
+        pass
+
+
+class Window(QScrollArea):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(NAME)
+        self.resize(900, 940)
+        self.setWidgetResizable(True)
+        page = QWidget()
+        page.setObjectName("page")
+        self.setWidget(page)
+        root = QVBoxLayout(page)
+        self.signals, self.stop_event, self.running = Signals(), threading.Event(), False
+        self.pause_event = threading.Event()
+
+        box = card(root)
+        box.addWidget(label("Папка с фото", "h2"))
+        box.addWidget(label("Выберите папку с фотографиями для анализа и сортировки."))
+        line = QHBoxLayout()
+        self.folder = QLineEdit()
+        self.folder.setPlaceholderText("D:\\Фото\\Съёмка")
+        browse = QPushButton("📁 Обзор...")
+        browse.clicked.connect(self.browse)
+        line.addWidget(self.folder)
+        line.addWidget(browse)
+        box.addLayout(line)
+
+        self.values = {}
+        specs = {spec[0]: spec for spec in SLIDERS}
+        box = card(root)
+        box.addWidget(label("Резкость и похожесть", "h2"))
+        box.addWidget(label("Смаз и повторы в сериях. Значения применяются при запуске."))
+        for key in ("motion", "focus-ratio", "similar"):
+            box.addWidget(self.slider_row(*specs[key]))
+
+        box = card(root)
+        box.addWidget(label("Лицо и мимика", "h2"))
+        box.addWidget(label("Резкость, глаза, рот и положение лица в кадре."))
+        for key in ("face-sharp", "blink", "mouth"):
+            box.addWidget(self.slider_row(*specs[key]))
+        self.crop = self.check(box, "Отбирать обрезанные лица", "Переносить кадры, где лицо обрезано краем кадра.", True)
+
+        box = card(root)
+        box.addWidget(label("Дополнительно", "h2"))
+        self.copy = self.check(box, "Копировать (оригиналы остаются на месте)", "Создавать копии файлов вместо перемещения.")
+        self.dry = self.check(box, "Только отчёт (ничего не раскладывать)", "Показать результаты без изменения файлов.")
+
+        line = QHBoxLayout()
+        card(root).addLayout(line)
+        self.go = QPushButton("✨ Отсортировать")
+        self.go.setObjectName("go")
+        self.go.clicked.connect(self.start)
+        self.pause = QPushButton("❚❚ Пауза")
+        self.pause.setEnabled(False)
+        self.pause.clicked.connect(self.toggle_pause)
+        self.stop = QPushButton("■ Остановить")
+        self.stop.setEnabled(False)
+        self.stop.clicked.connect(self.request_stop)
+        line.addWidget(self.go)
+        line.addStretch()
+        line.addWidget(self.pause)
+        line.addWidget(self.stop)
+
+        box = card(root)
+        line = QHBoxLayout()
+        self.status = label("● Готово к запуску")
+        line.addWidget(label("Журнал", "h2"))
+        line.addStretch()
+        line.addWidget(self.status)
+        box.addLayout(line)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMinimumHeight(110)
+        self.log.setPlaceholderText("Здесь появится ход сортировки.\nВыберите папку и нажмите «Отсортировать».")
+        box.addWidget(self.log)
+
+        self.signals.log.connect(self.add_log)
+        self.signals.done.connect(self.finished)
+
+    def slider_row(self, key, title, low, high, start, digits, color, about, right, left):
+        row = QFrame()
+        row.setObjectName("row")
+        line = QHBoxLayout(row)
+        name = label(title)
+        name.setFixedWidth(170)
+        scale = 10 ** digits
+        fmt = lambda v: f"{v / scale:.{digits}f}".replace(".", ",")
+        value = label(fmt(start * scale), "value")
+        value.setFixedSize(60, 34)
+        value.setAlignment(Qt.AlignCenter)
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(round(low * scale), round(high * scale))
+        slider.setValue(round(start * scale))
+        slider.setStyleSheet(
+            "QSlider::groove:horizontal{height:18px;border-radius:9px;background:#e3e9f4}"
+            f"QSlider::sub-page:horizontal{{border-radius:9px;background:{color}}}"
+            f"QSlider::handle:horizontal{{width:16px;margin:-3px 0;border-radius:12px;background:white;border:4px solid {color}}}")
+        hint = label(about)
+        hint.setStyleSheet("color:#55607e;font-size:12px")
+        last = [slider.value()]
+
+        def moved(v):
+            value.setText(fmt(v))
+            put(hint, right if v > last[0] else left)
+            if v == 0 and "выкл" in about:
+                put(hint, "0: критерий выключен")
+            last[0] = v
+
+        icon = Icon(key, color)
+        icon.level = start / high
+        slider.valueChanged.connect(moved)
+        slider.valueChanged.connect(lambda v: icon.animate(v / (high * scale)))
+        self.values[key] = lambda: (100 - slider.value() if key == "face-sharp"
+                                    else slider.value() / scale)
+        middle = QVBoxLayout()
+        middle.addWidget(slider)
+        middle.addWidget(hint)
+        line.addWidget(name)
+        line.addWidget(value)
+        line.addLayout(middle, 1)
+        line.addWidget(icon)
+        return row
+
+    def check(self, box, title, about, on=False):
+        item = QCheckBox(title)
+        item.setChecked(on)
+        item.setStyleSheet("font-weight:700")
+        note = label(about)
+        note.setStyleSheet("margin-left:24px;color:#55607e;font-size:12px")
+        box.addWidget(item)
+        box.addWidget(note)
+        return item
+
+    def browse(self):
+        chosen = QFileDialog.getExistingDirectory(self, tr("Папка с RAW"))
+        if chosen:
+            self.folder.setText(chosen)
+
+    def start(self):
+        folder = self.folder.text().strip()
+        if not folder or not Path(folder).is_dir():
+            QMessageBox.warning(self, tr("Нет папки"), tr("Выберите папку с фотографиями."))
+            return
+        args = [folder]
+        for key, get in self.values.items():
+            args += [f"--{key}", str(get())]
+        for on, flag in ((not self.crop.isChecked(), "--no-crop"),
+                         (self.copy.isChecked(), "--copy"), (self.dry.isChecked(), "--dry-run")):
+            if on:
+                args.append(flag)
+        self.running = True
+        self.stop_event.clear()
+        self.pause_event.clear()
+        put(self.pause, "❚❚ Пауза")
+        self.pause.setEnabled(True)
+        self.go.setEnabled(False)
+        self.stop.setEnabled(True)
+        put(self.status, "● Идёт сортировка...")
+        self.log.setPlainText("Загружаю библиотеки...\n")
+        threading.Thread(target=self.work, args=(args, folder), daemon=True).start()
+
+    def work(self, args, folder):
+        try:
+            import raw_sorter
+            raw_sorter.STOP = self.stop_event
+            raw_sorter.PAUSE = self.pause_event
+            sys.argv = ["raw_sorter.py", *args]
+            raw_sorter.main()
+            with open(Path(folder) / "sort_report.csv", encoding="utf-8-sig") as f:
+                total = Counter("ошибка" if r["решение"].startswith("ошибка") else r["решение"]
+                                for r in csv.DictReader(f, delimiter=";"))
+            text = "\n".join(f"{k}: {v}" for k, v in total.items())
+            if self.stop_event.is_set():
+                text = "Остановлено. Проверенные файлы:\n" + text
+            if "--dry-run" in args:
+                text += "\n\nРежим «только отчёт»: файлы не раскладывались."
+            self.signals.done.emit(text)
+        except SystemExit as e:
+            self.signals.done.emit(str(e))
+        except Exception:
+            self.signals.log.emit(traceback.format_exc())
+            self.signals.done.emit("Ошибка, подробности в журнале.")
+
+    def add_log(self, text):
+        self.log.moveCursor(self.log.textCursor().MoveOperation.End)
+        self.log.insertPlainText(text)
+        self.log.ensureCursorVisible()
+
+    def toggle_pause(self):
+        if self.pause_event.is_set():
+            self.pause_event.clear()
+            put(self.pause, "❚❚ Пауза")
+            put(self.status, "● Идёт сортировка...")
+        else:
+            self.pause_event.set()
+            put(self.pause, "▶ Продолжить")
+            put(self.status, "● Пауза (текущий снимок будет закончен)")
+
+    def request_stop(self):
+        self.stop_event.set()
+        self.pause.setEnabled(False)
+        self.stop.setEnabled(False)
+        put(self.status, "● Останавливаю...")
+
+    def finished(self, text):
+        self.running = False
+        self.pause.setEnabled(False)
+        put(self.pause, "❚❚ Пауза")
+        self.go.setEnabled(True)
+        self.stop.setEnabled(False)
+        put(self.status, "● Готово к запуску")
+        QMessageBox.information(self, tr("Готово"), text)
+
+    def closeEvent(self, event):
+        if self.running:  # не даём оборвать перенос файлов
+            self.request_stop()
+            QMessageBox.information(self, tr("Подождите"), tr("Останавливаю сортировку. Закройте окно после сообщения «Готово»."))
+            event.ignore()
+
+
+class Main(QMainWindow):
+    """Главное окно с верхним меню."""
+    def __init__(self):
+        super().__init__()
+        import updater
+        self.updater = updater
+        self.page = Window()
+        self.setCentralWidget(self.page)
+        self.setWindowTitle(self.page.windowTitle())
+        self.resize(900, 940)
+        menu = self.menuBar().addMenu("Файл")
+        menu.addAction("Выбрать папку...", self.page.browse)
+        menu.addAction("Выход", self.close)
+        menu = self.menuBar().addMenu("Язык")
+        group = QActionGroup(self)
+        for code, title in (("ru", "Русский"), ("be", "Беларуская"), ("en", "English")):
+            item = menu.addAction(title)
+            item.setCheckable(True)
+            item.setChecked(code == i18n.LANG)
+            item.triggered.connect(lambda _=False, c=code: self.set_language(c))
+            group.addAction(item)
+        menu = self.menuBar().addMenu("Справка")
+        menu.addAction("Проверить обновления", self.update_program)
+        menu.addSeparator()
+        menu.addAction("О программе", lambda: self.info(
+            "О программе", NAME + "\n\n" + tr("Сортирует фотографии по резкости, глазам, мимике и похожести.")))
+        menu.addAction("Автор", self.author)
+        menu.addAction("Версия", lambda: self.info("Версия", f"{tr('Версия')} {updater.current_version()}"))
+        self.retranslate()
+
+    def set_language(self, code):
+        i18n.LANG = code
+        try:
+            SETTINGS.write_text(json.dumps({"lang": code}), encoding="utf-8")
+        except OSError:
+            pass  # язык действует до закрытия программы
+        self.retranslate()
+
+    def retranslate(self):
+        for w in self.findChildren(QWidget):
+            if isinstance(w, (QLabel, QPushButton, QCheckBox)):
+                original = w.property("ru") or w.text()
+                if original in i18n.T:
+                    put(w, original)
+            elif isinstance(w, (QLineEdit, QPlainTextEdit)):
+                original = w.property("ru") or w.placeholderText()
+                if original in i18n.T:
+                    w.setProperty("ru", original)
+                    w.setPlaceholderText(tr(original))
+        for action in self.findChildren(QAction):
+            original = action.property("ru") or action.text()
+            if original in i18n.T:
+                action.setProperty("ru", original)
+                action.setText(tr(original))
+
+    def info(self, title, text):
+        QMessageBox.information(self, tr(title), tr(text))
+
+    def author(self):
+        QApplication.clipboard().setText(MAIL)
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("Автор"))
+        box.setText(f"Alexei Svetlov\n\n{tr('Адрес для отзывов (скопирован в буфер обмена):')}\n{MAIL}")
+        write = box.addButton(tr("Написать отзыв"), QMessageBox.ActionRole)
+        box.addButton(tr("Закрыть"), QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is write:
+            subject = bytes(QUrl.toPercentEncoding("SMAZ. Замечания по работе")).decode()
+            QDesktopServices.openUrl(QUrl(f"mailto:{MAIL}?subject={subject}"))
+
+    def update_program(self):
+        if self.page.running:
+            self.info("Обновление", "Дождитесь окончания сортировки или остановите её.")
+            return
+        try:
+            new = self.updater.check()
+            if not new:
+                self.info("Обновление", f"{tr('У вас актуальная версия')} {self.updater.current_version()}")
+                return
+            box = QMessageBox(QMessageBox.Question, tr("Обновление"),
+                              f"{tr('Доступна новая версия. Установить и перезапустить?')} ({new['version']})", parent=self)
+            yes = box.addButton(tr("Установить"), QMessageBox.AcceptRole)
+            box.addButton(tr("Отмена"), QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is not yes:
+                return
+            self.updater.install(new)
+        except Exception as e:
+            self.info("Не удалось обновить", str(e))
+            return
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve())])
+        QApplication.quit()
+
+    def closeEvent(self, event):
+        if self.page.running:
+            self.page.closeEvent(event)
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    palette = app.style().standardPalette()  # всегда светлая тема
+    for role, color in ((QPalette.Window, "#eaf1fb"), (QPalette.Base, "#ffffff"), (QPalette.Text, "#111a3a"),
+                        (QPalette.WindowText, "#111a3a"), (QPalette.ButtonText, "#111a3a"),
+                        (QPalette.Highlight, "#3b72f6")):
+        palette.setColor(role, QColor(color))
+    app.setPalette(palette)
+    app.setStyleSheet(STYLE)
+    try:
+        i18n.LANG = json.loads(SETTINGS.read_text(encoding="utf-8"))["lang"]
+    except (OSError, ValueError, KeyError):
+        pass  # по умолчанию русский
+    window = Main()
+    sys.stdout = sys.stderr = Writer(window.page.signals.log)
+    window.show()
+    sys.exit(app.exec())
