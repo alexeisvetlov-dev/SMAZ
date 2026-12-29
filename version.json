@@ -1,9 +1,9 @@
 {
-  "version": "2.0",
+  "version": "2.1",
   "files": {
-    "raw_sorter.py": "9edc958bfa7c2217dbc621d3d6588d59cb68cf15a61650e08b33fdf0763cb679",
-    "raw_sorter_app.pyw": "7cd7b1dd966fa593b7f02e4caf16595514eb3f18f6d992ac5a811d6c93af769c",
+    "raw_sorter.py": "b8b1982d2766371fa8eb3a3fe69b23c45725ecf40b0ee1964f467a5c03b52a3e",
+    "raw_sorter_app.pyw": "eed92e376a58db4029b358772ae159ee7e615c863de471d38def0e0d8a79dd19",
     "updater.py": "273cd1b3b11a178f7471233bf6b8c3bd8f533eb1e79a9dedaa7b9e4c1dc9ec44",
-    "i18n.py": "1a08aac1fae2395bfe43b96c980f3e15bd84c73fbe7b036be9144f269194c38b"
+    "i18n.py": "a268b4dbec6b81b9f092c1284da177d16c198327ada2fcba38d529de932adfac"
   }
 }

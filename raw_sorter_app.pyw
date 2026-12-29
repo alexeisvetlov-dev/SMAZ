@@ -1,9 +1,12 @@
 """Современное окно для raw_sorter.py. Установка: python -m pip install PySide6"""
 import csv
 import json
+import re
 import subprocess
 import math
+import shutil
 import sys
+import time
 import threading
 import traceback
 from collections import Counter
@@ -11,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 import i18n
@@ -20,6 +23,7 @@ from i18n import tr
 NAME = "SMAZ (by Alexei Svetlov)"
 MAIL = "alexei.svetlov@gmail.com"
 SETTINGS = Path(__file__).with_name("settings.json")
+PRESETS = Path(__file__).with_name("presets.json")
 
 STYLE = """
 QWidget { font-family: 'Segoe UI', 'Noto Sans'; font-size: 13px; color: #111a3a; }
@@ -57,6 +61,46 @@ def label(text, name="", parent=None):
     w = QLabel(text, parent)
     w.setObjectName(name)
     return w
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, data):
+    try:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def undo_sort(folder):
+    """Откатывает переносы из журнала. Возвращает (откатано, пропущено)."""
+    journal = folder / "smaz_undo.json"
+    done, left = 0, []
+    for name, where, copied in reversed(json.loads(journal.read_text(encoding="utf-8"))):
+        source, target = folder / name, folder / where
+        try:
+            if copied and source.is_file() and target.is_file() and source.stat().st_size == target.stat().st_size:
+                target.unlink()  # удаляем только копию, оригинал на месте
+            elif not copied and target.is_file() and not source.exists():
+                shutil.move(str(target), str(source))
+            else:
+                left.append([name, where, copied])
+                continue
+            done += 1
+            if target.parent != folder and not any(target.parent.iterdir()):
+                target.parent.rmdir()
+        except OSError:
+            left.append([name, where, copied])
+    if left:
+        journal.write_text(json.dumps(left[::-1], ensure_ascii=False), encoding="utf-8")
+    else:
+        journal.unlink()
+    return done, len(left)
 
 
 def card(parent_layout):
@@ -217,6 +261,22 @@ class Window(QScrollArea):
         line.addWidget(browse)
         box.addLayout(line)
 
+        box = card(root)
+        box.addWidget(label("Пресеты", "h2"))
+        box.addWidget(label("Сохраните свои настройки под именем и выбирайте их одним щелчком."))
+        line = QHBoxLayout()
+        self.presets = QComboBox()
+        self.presets.addItems(sorted(read_json(PRESETS)))
+        self.presets.setCurrentIndex(-1)
+        self.presets.textActivated.connect(lambda n: self.apply_state(read_json(PRESETS).get(n, {})))
+        line.addWidget(self.presets, 1)
+        for text, action in (("Сохранить пресет", self.save_preset), ("Удалить", self.delete_preset)):
+            button = QPushButton(text)
+            button.clicked.connect(action)
+            line.addWidget(button)
+        box.addLayout(line)
+
+        self.sliders = {}
         self.values = {}
         specs = {spec[0]: spec for spec in SLIDERS}
         box = card(root)
@@ -237,8 +297,9 @@ class Window(QScrollArea):
         self.copy = self.check(box, "Копировать (оригиналы остаются на месте)", "Создавать копии файлов вместо перемещения.")
         self.dry = self.check(box, "Только отчёт (ничего не раскладывать)", "Показать результаты без изменения файлов.")
 
+        actions = card(root)
         line = QHBoxLayout()
-        card(root).addLayout(line)
+        actions.addLayout(line)
         self.go = QPushButton("✨ Отсортировать")
         self.go.setObjectName("go")
         self.go.clicked.connect(self.start)
@@ -252,6 +313,20 @@ class Window(QScrollArea):
         line.addStretch()
         line.addWidget(self.pause)
         line.addWidget(self.stop)
+        line = QHBoxLayout()
+        self.undo = QPushButton("↶ Откат")
+        self.undo.clicked.connect(self.rollback)
+        note = label("Возвращает фото из подпапок на прежнее место, а при копировании удаляет копии. Действует для выбранной папки.")
+        note.setWordWrap(True)
+        line.addWidget(self.undo)
+        line.addWidget(note, 1)
+        actions.addLayout(line)
+        self.bar = QProgressBar()
+        self.bar.setFormat("%v / %m")
+        self.bar.setValue(0)
+        self.left = label("")
+        actions.addWidget(self.bar)
+        actions.addWidget(self.left)
 
         box = card(root)
         line = QHBoxLayout()
@@ -268,6 +343,7 @@ class Window(QScrollArea):
 
         self.signals.log.connect(self.add_log)
         self.signals.done.connect(self.finished)
+        self.apply_state(read_json(SETTINGS).get("last", {}))
 
     def slider_row(self, key, title, low, high, start, digits, color, about, right, left):
         row = QFrame()
@@ -302,6 +378,7 @@ class Window(QScrollArea):
         icon.level = start / high
         slider.valueChanged.connect(moved)
         slider.valueChanged.connect(lambda v: icon.animate(v / (high * scale)))
+        self.sliders[key] = slider
         self.values[key] = lambda: (100 - slider.value() if key == "face-sharp"
                                     else slider.value() / scale)
         middle = QVBoxLayout()
@@ -323,6 +400,71 @@ class Window(QScrollArea):
         box.addWidget(note)
         return item
 
+    def state(self):
+        return {"sliders": {k: s.value() for k, s in self.sliders.items()},
+                "crop": self.crop.isChecked(), "copy": self.copy.isChecked(),
+                "dry": self.dry.isChecked(), "folder": self.folder.text()}
+
+    def apply_state(self, state):
+        for key, value in state.get("sliders", {}).items():
+            if key in self.sliders:
+                self.sliders[key].setValue(value)
+        for key in ("crop", "copy", "dry"):
+            if key in state:
+                getattr(self, key).setChecked(state[key])
+        if "folder" in state:
+            self.folder.setText(state["folder"])
+
+    def remember_state(self):
+        write_json(SETTINGS, {**read_json(SETTINGS), "last": self.state()})
+
+    def confirm(self, text):
+        box = QMessageBox(QMessageBox.Question, "SMAZ", text, parent=self)
+        yes = box.addButton(tr("Да"), QMessageBox.AcceptRole)
+        box.addButton(tr("Отмена"), QMessageBox.RejectRole)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def save_preset(self):
+        name, ok = QInputDialog.getText(self, "SMAZ", tr("Название пресета:"), text=self.presets.currentText())
+        name = name.strip()
+        if not ok or not name:
+            return
+        all_presets = read_json(PRESETS)
+        if name in all_presets and not self.confirm(tr("Заменить пресет с таким названием?")):
+            return
+        state = self.state()
+        del state["folder"]  # пресет не привязан к папке
+        all_presets[name] = state
+        write_json(PRESETS, all_presets)
+        self.presets.clear()
+        self.presets.addItems(sorted(all_presets))
+        self.presets.setCurrentText(name)
+
+    def delete_preset(self):
+        name = self.presets.currentText()
+        if not name or not self.confirm(f"{tr('Удалить пресет?')} {name}"):
+            return
+        all_presets = read_json(PRESETS)
+        all_presets.pop(name, None)
+        write_json(PRESETS, all_presets)
+        self.presets.removeItem(self.presets.currentIndex())
+        self.presets.setCurrentIndex(-1)
+
+    def rollback(self):
+        folder = Path(self.folder.text().strip())
+        if not self.folder.text().strip() or not (folder / "smaz_undo.json").is_file():
+            QMessageBox.information(self, "SMAZ", tr("Для этой папки откатывать нечего."))
+            return
+        if not self.confirm(tr("Откатить сортировку в выбранной папке?")):
+            return
+        try:
+            done, skipped = undo_sort(folder)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "SMAZ", str(e))
+            return
+        QMessageBox.information(self, "SMAZ", f"{tr('Откатано файлов:')} {done}\n{tr('Пропущено:')} {skipped}")
+
     def browse(self):
         chosen = QFileDialog.getExistingDirectory(self, tr("Папка с RAW"))
         if chosen:
@@ -341,6 +483,12 @@ class Window(QScrollArea):
             if on:
                 args.append(flag)
         self.running = True
+        self.remember_state()
+        self.undo.setEnabled(False)
+        self.bar.setRange(0, 1)
+        self.bar.setValue(0)
+        self.left.setText("")
+        self.first, self.last_tick, self.spent = None, time.monotonic(), 0.0
         self.stop_event.clear()
         self.pause_event.clear()
         put(self.pause, "❚❚ Пауза")
@@ -373,7 +521,25 @@ class Window(QScrollArea):
             self.signals.log.emit(traceback.format_exc())
             self.signals.done.emit("Ошибка, подробности в журнале.")
 
+    def show_progress(self, text):
+        found = re.match(r"\[(\d+)/(\d+)\]", text)
+        if not found:
+            return
+        done, total = int(found[1]), int(found[2])
+        now = time.monotonic()
+        if self.first is None:
+            self.first = done
+        elif now - self.last_tick < 60:  # долгие паузы в расчёт не берём
+            self.spent += now - self.last_tick
+        self.last_tick = now
+        self.bar.setRange(0, total)
+        self.bar.setValue(done)
+        if done > self.first:
+            seconds = int(self.spent / (done - self.first) * (total - done))
+            self.left.setText(f"{tr('Осталось примерно')} {seconds // 60}:{seconds % 60:02d}")
+
     def add_log(self, text):
+        self.show_progress(text)
         self.log.moveCursor(self.log.textCursor().MoveOperation.End)
         self.log.insertPlainText(text)
         self.log.ensureCursorVisible()
@@ -396,6 +562,8 @@ class Window(QScrollArea):
 
     def finished(self, text):
         self.running = False
+        self.undo.setEnabled(True)
+        self.left.setText("")
         self.pause.setEnabled(False)
         put(self.pause, "❚❚ Пауза")
         self.go.setEnabled(True)
@@ -442,10 +610,7 @@ class Main(QMainWindow):
 
     def set_language(self, code):
         i18n.LANG = code
-        try:
-            SETTINGS.write_text(json.dumps({"lang": code}), encoding="utf-8")
-        except OSError:
-            pass  # язык действует до закрытия программы
+        write_json(SETTINGS, {**read_json(SETTINGS), "lang": code})
         self.retranslate()
 
     def retranslate(self):
@@ -500,10 +665,12 @@ class Main(QMainWindow):
         except Exception as e:
             self.info("Не удалось обновить", str(e))
             return
+        self.page.remember_state()
         subprocess.Popen([sys.executable, str(Path(__file__).resolve())])
         QApplication.quit()
 
     def closeEvent(self, event):
+        self.page.remember_state()
         if self.page.running:
             self.page.closeEvent(event)
 

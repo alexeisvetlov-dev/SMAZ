@@ -8,6 +8,7 @@
 import argparse
 import csv
 import io
+import json
 import shutil
 import sys
 import threading
@@ -224,6 +225,17 @@ def signature(rgb):
     return (small - small.mean()) / (small.std() + 1e-6)
 
 
+def remember(folder, source, target, copy):
+    """Записывает перенос в журнал, по которому работает кнопка «Откат»."""
+    journal = folder / "smaz_undo.json"
+    try:
+        items = json.loads(journal.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        items = []
+    items.append([source.name, target.relative_to(folder).as_posix(), copy])
+    journal.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+
+
 def move_with_sidecars(path, target_dir, copy):
     """Переносит RAW вместе с одноимёнными XMP и JPEG, ничего не перезаписывая."""
     related = [p for p in path.parent.iterdir()
@@ -236,6 +248,7 @@ def move_with_sidecars(path, target_dir, copy):
             print(f"  уже есть, пропускаю: {dst.name}")
             continue
         (shutil.copy2 if copy else shutil.move)(str(src), str(dst))
+        remember(path.parent, src, dst, copy)
 
 
 def pick_folder():
