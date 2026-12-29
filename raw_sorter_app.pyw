@@ -37,7 +37,9 @@ QLineEdit, QPlainTextEdit { background: white; border: 1px solid #cfdaf0; border
 QPushButton { background: white; border: 1px solid #3552e0; border-radius: 10px; padding: 10px 26px; font-weight: 700; }
 QPushButton#go { color: white; border: none; padding: 13px 44px;
   background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #3b72f6, stop:1 #7b45f0); }
-QPushButton:disabled { color: #9aa3b8; border: 1px solid #c3ccdd; background: #eef1f7; }
+QPushButton#undo { background: #dc2626; color: white; border: none; font-size: 18px; font-weight: 800; padding: 16px; }
+QPushButton#undo:pressed, QPushButton#undo[busy="true"] { background: #2f343b; }
+QPushButton:disabled, QPushButton#undo:disabled { color: #9aa3b8; border: 1px solid #c3ccdd; background: #eef1f7; }
 """
 
 # ключ, название, мин, макс, по умолчанию, знаков, цвет, описание, вправо, влево
@@ -267,6 +269,8 @@ class Window(QScrollArea):
         line = QHBoxLayout()
         self.presets = QComboBox()
         self.presets.addItems(sorted(read_json(PRESETS)))
+        self.presets.currentIndexChanged.connect(lambda i: self.presets.setStyleSheet(
+            "QComboBox{background:#3b72f6;color:white;font-weight:700;border-radius:8px;padding:8px}" if i >= 0 else ""))
         self.presets.setCurrentIndex(-1)
         self.presets.textActivated.connect(lambda n: self.apply_state(read_json(PRESETS).get(n, {})))
         line.addWidget(self.presets, 1)
@@ -294,8 +298,13 @@ class Window(QScrollArea):
 
         box = card(root)
         box.addWidget(label("Дополнительно", "h2"))
-        self.copy = self.check(box, "Копировать (оригиналы остаются на месте)", "Создавать копии файлов вместо перемещения.")
-        self.dry = self.check(box, "Только отчёт (ничего не раскладывать)", "Показать результаты без изменения файлов.")
+        line = QHBoxLayout()
+        box.addLayout(line)
+        columns = QVBoxLayout(), QVBoxLayout()
+        for column in columns:
+            line.addLayout(column, 1)
+        self.copy = self.check(columns[0], "Копировать (оригиналы остаются на месте)", "Создавать копии файлов вместо перемещения.")
+        self.dry = self.check(columns[1], "Только отчёт (ничего не раскладывать)", "Показать результаты без изменения файлов.")
 
         actions = card(root)
         line = QHBoxLayout()
@@ -313,20 +322,20 @@ class Window(QScrollArea):
         line.addStretch()
         line.addWidget(self.pause)
         line.addWidget(self.stop)
-        line = QHBoxLayout()
-        self.undo = QPushButton("↶ Откат")
-        self.undo.clicked.connect(self.rollback)
-        note = label("Возвращает фото из подпапок на прежнее место, а при копировании удаляет копии. Действует для выбранной папки.")
-        note.setWordWrap(True)
-        line.addWidget(self.undo)
-        line.addWidget(note, 1)
-        actions.addLayout(line)
         self.bar = QProgressBar()
         self.bar.setFormat("%v / %m")
         self.bar.setValue(0)
         self.left = label("")
         actions.addWidget(self.bar)
         actions.addWidget(self.left)
+        self.undo = QPushButton("↶ ОТКАТ")
+        self.undo.setObjectName("undo")
+        self.undo.clicked.connect(self.rollback)
+        actions.addWidget(self.undo)
+        note = label("Возвращает фото из подпапок на прежнее место, а при копировании удаляет копии. Действует для выбранной папки.")
+        note.setWordWrap(True)
+        note.setAlignment(Qt.AlignCenter)
+        actions.addWidget(note)
 
         box = card(root)
         line = QHBoxLayout()
@@ -451,7 +460,19 @@ class Window(QScrollArea):
         self.presets.removeItem(self.presets.currentIndex())
         self.presets.setCurrentIndex(-1)
 
+    def paint_undo(self, busy):
+        self.undo.setProperty("busy", busy)
+        self.undo.style().unpolish(self.undo)
+        self.undo.style().polish(self.undo)
+
     def rollback(self):
+        self.paint_undo(True)
+        try:
+            self.run_rollback()
+        finally:
+            self.paint_undo(False)
+
+    def run_rollback(self):
         folder = Path(self.folder.text().strip())
         if not self.folder.text().strip() or not (folder / "smaz_undo.json").is_file():
             QMessageBox.information(self, "SMAZ", tr("Для этой папки откатывать нечего."))
