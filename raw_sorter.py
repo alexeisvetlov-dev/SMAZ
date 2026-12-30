@@ -29,6 +29,7 @@ SIMILAR_DIR = "_похожие"
 PAUSE = threading.Event()  # кнопка «Пауза»
 STOP = threading.Event()  # окно включает его кнопкой «Остановить»
 EXPOSURE_DIR = "_экспозиция"
+TURN_DIR = "_отвернулся"
 MOTION_DIR, MOUTH_DIR, CROP_DIR = "_смаз", "_открытый_рот", "_обрезанное_лицо"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
              "face_landmarker/float16/1/face_landmarker.task")
@@ -147,6 +148,21 @@ def laplacian(gray):
     return cv2.Laplacian(gray, cv2.CV_64F).var()
 
 
+class Face(list):
+    """Рамка лица [x, y, ширина, высота] и поворот головы."""
+    turn = 0.0
+
+
+def make_face(found, scale):
+    face = Face(v / scale for v in found[:4])
+    if len(found) >= 10:  # точки: правый глаз, левый глаз, нос
+        right, left, nose = (np.array(found[i:i + 2], dtype=float) for i in (4, 6, 8))
+        eyes = left - right
+        offset = abs(float(np.dot(nose - (left + right) / 2, eyes))) / (float(np.dot(eyes, eyes)) + 1e-6)
+        face.turn = min(offset, 2.0)  # 0 анфас, около 1 и больше в профиль
+    return face
+
+
 def find_faces(rgb, finder):
     """Рамки лиц (x, y, ширина, высота) в координатах полного кадра."""
     h, w = rgb.shape[:2]
@@ -154,7 +170,7 @@ def find_faces(rgb, finder):
     small = cv2.resize(rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
     finder.setInputSize((small.shape[1], small.shape[0]))
     _, found = finder.detect(cv2.cvtColor(small, cv2.COLOR_RGB2BGR))
-    return [] if found is None else [[v / scale for v in f[:4]] for f in found]
+    return [] if found is None else [make_face(f, scale) for f in found]
 
 
 def face_state(rgb, box, landmarker):
@@ -218,7 +234,7 @@ def analyze(rgb, detector, blink_limit):
                      if (s["mouthSmileLeft"] + s["mouthSmileRight"]) / 2 < 0.4), default=0.0)
         best_box = max(measured, key=lambda m: m[0])[1]
         x, y, bw, bh = (max(int(v), 0) for v in best_box)
-        extra = dict(exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
+        extra = dict(turn=max(getattr(b, "turn", 0.0) for b in in_focus), exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
                      cropped=any(is_cropped(b, w, h) for b in in_focus))
         return closed, float(sharp), len(faces), int(biggest), len(states), extra
 
@@ -226,7 +242,7 @@ def analyze(rgb, detector, blink_limit):
     small = cv2.resize(gray, (1600, max(int(1600 * h / w), 8)), interpolation=cv2.INTER_AREA)
     tiles = [laplacian(t) for row in np.array_split(small, 8)
              for t in np.array_split(row, 8, axis=1)]
-    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
+    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(turn=0.0, exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
 
 
 def signature(rgb):
@@ -286,6 +302,8 @@ def main():
                     help="порог похожести соседних кадров 0..1, 0 = не искать серии")
     ap.add_argument("--mouth", type=float, default=0.3, help="порог открытого рта, 0 = выкл.")
     ap.add_argument("--motion", type=float, default=0.35, help="порог смаза, 0 = выкл.")
+    ap.add_argument("--turn", type=float, default=0.7, help="порог поворота головы, 0 = выкл.")
+    ap.add_argument("--no-blur", action="store_true", help="не отбирать размытые")
     ap.add_argument("--exposure", type=float, default=0.5, help="порог экспозиции, 0 = выкл.")
     ap.add_argument("--no-crop", action="store_true", help="не искать обрезанные лица")
     args = ap.parse_args()
@@ -317,7 +335,7 @@ def main():
             if not (args.similar and alike >= args.similar):
                 series += 1
             closed, sharp, count, width, checked, extra = analyze(rgb, detector, args.blink)
-            blurred = sharp < (args.face_sharp if count else args.scene_sharp)
+            blurred = not args.no_blur and sharp < (args.face_sharp if count else args.scene_sharp)
             # размытое лицо важнее: по нему глаза определяются ненадёжно
             # смаз ищем только среди мягких кадров, иначе мешают полосы на фоне и одежде
             moved = bool(args.motion and count and extra["motion"] > args.motion
@@ -325,6 +343,7 @@ def main():
             target = (MOTION_DIR if moved else
                       BLUR_DIR if blurred else
                       EXPOSURE_DIR if args.exposure and extra["exposure"] > args.exposure else
+                      TURN_DIR if args.turn and extra["turn"] > args.turn else
                       CLOSED_DIR if closed else
                       MOUTH_DIR if args.mouth and extra["mouth"] > args.mouth else
                       CROP_DIR if extra["cropped"] and not args.no_crop else "")
@@ -353,16 +372,16 @@ def main():
         report = csv.writer(out, delimiter=";")
         report.writerow(["файл", "серия", "похожесть", "лиц", "ширина лица",
                          "глаза проверены", "глаза закрыты", "резкость", "рот", "смаз",
-                         "лицо обрезано", "экспозиция", "решение"])
+                         "лицо обрезано", "экспозиция", "поворот", "решение"])
         for f in frames:
             if "error" in f:
-                report.writerow([f["path"].name, *[""] * 11, "ошибка: " + f["error"]])
+                report.writerow([f["path"].name, *[""] * 12, "ошибка: " + f["error"]])
                 continue
             if f["target"] and not args.dry_run:
                 move_with_sidecars(f["path"], folder / f["target"], args.copy)
             report.writerow([f["path"].name, f["series"], number(f["alike"]), f["count"],
                              f["width"], f["checked"], f["closed"], number(f["sharp"]),
-                             number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]),
+                             number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]), number(f["turn"]),
                              f["target"] or "оставлено"])
 
 

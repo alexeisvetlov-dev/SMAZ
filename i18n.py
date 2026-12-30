@@ -96,6 +96,14 @@ T.update({
 })
 
 
+T.update({
+ "Поворот головы": ("Паварот галавы", "Head turn"),
+ "Насколько голова отвёрнута от камеры": ("Наколькі галава адвернута ад камеры", "How far the head is turned away"),
+ "Вправо: только профиль, глаз не видно": ("Управа: толькі профіль, вачэй не відаць", "Right: profile only, eyes hidden"),
+ "Влево: даже небольшой поворот": ("Улева: нават невялікі паварот", "Left: even a slight turn"),
+})
+
+
 def tr(text):
     if LANG == "ru" or text not in T:
         return text

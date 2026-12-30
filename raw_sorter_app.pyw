@@ -68,6 +68,8 @@ def apply_theme(app, theme):
 
 # ключ, название, мин, макс, по умолчанию, знаков, цвет, описание, вправо, влево
 SLIDERS = [
+    ("turn", "Поворот головы", .2, 1.2, .7, 2, "#0f766e", "Насколько голова отвёрнута от камеры",
+     "Вправо: только профиль, глаз не видно", "Влево: даже небольшой поворот"),
     ("exposure", "Экспозиция", 0, .9, .5, 2, "#8b6f47", "Пересвет или недосвет лица (0 = выкл.)",
      "Вправо: только сильный пере- или недосвет", "Влево: даже небольшие отклонения"),
     ("blink", "Закрытые глаза", 0, .9, .5, 2, "#e11d2e", "Насколько уверенно глаза должны быть закрыты",
@@ -138,6 +140,34 @@ def card(parent_layout):
     box = QVBoxLayout(frame)
     box.setContentsMargins(16, 12, 16, 12)
     return box
+
+
+class Hatch(QWidget):
+    """Серая штриховка поверх выключенного критерия."""
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(128, 134, 150, 150))
+        p.setPen(QPen(QColor(90, 95, 110, 170), 1.5))
+        for x in range(-self.height(), self.width(), 10):
+            p.drawLine(x, self.height(), x + self.height(), 0)
+
+
+class Content(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.hatch = Hatch(self)
+        self.hatch.hide()
+
+    def resizeEvent(self, event):
+        self.hatch.setGeometry(self.rect())
+        super().resizeEvent(event)
+
+    def switch(self, on):
+        for child in self.children():
+            if isinstance(child, QWidget) and child is not self.hatch:
+                child.setEnabled(on)
+        self.hatch.setVisible(not on)
+        self.hatch.raise_()
 
 
 def put(widget, text):
@@ -220,6 +250,13 @@ class Icon(QWidget):
                     angle = math.tau * i / 8
                     self.person(p, 76 + radius * math.cos(angle), radius * math.sin(angle),
                                 int(70 - 45 * self.level))
+        elif k == "turn":  # вправо: нос уходит в сторону, дальний глаз прячется
+            p.drawEllipse(QPointF(58, 23), 17, 17)
+            shift = 14 * self.level
+            p.drawLine(QPointF(58 + shift, 20), QPointF(61 + shift * 1.3, 27))
+            p.drawPoint(QPointF(52 + shift, 18))
+            if self.level < 0.7:
+                p.drawPoint(QPointF(64 + shift, 18))
         elif k == "exposure":  # вправо: солнце ярче, лучи длиннее
             sun = QPointF(58, 23)
             p.setBrush(self.color)
@@ -317,6 +354,7 @@ class Window(QScrollArea):
         box.addLayout(line)
 
         self.sliders = {}
+        self.toggles = {}
         self.values = {}
         specs = {spec[0]: spec for spec in SLIDERS}
         box = card(root)
@@ -328,7 +366,7 @@ class Window(QScrollArea):
         box = card(root)
         box.addWidget(label("Лицо и мимика", "h2"))
         box.addWidget(label("Резкость, глаза, рот и положение лица в кадре."))
-        for key in ("face-sharp", "exposure", "blink", "mouth"):
+        for key in ("face-sharp", "exposure", "turn", "blink", "mouth"):
             box.addWidget(self.slider_row(*specs[key]))
         self.crop = self.check(box, "Отбирать обрезанные лица", "Переносить кадры, где лицо обрезано краем кадра.", True)
 
@@ -393,7 +431,16 @@ class Window(QScrollArea):
     def slider_row(self, key, title, low, high, start, digits, color, about, right, left):
         row = QFrame()
         row.setObjectName("row")
-        line = QHBoxLayout(row)
+        outer = QHBoxLayout(row)
+        toggle = QCheckBox()
+        toggle.setChecked(True)
+        content = Content()
+        line = QHBoxLayout(content)
+        line.setContentsMargins(4, 2, 4, 2)
+        outer.addWidget(toggle)
+        outer.addWidget(content, 1)
+        toggle.toggled.connect(content.switch)
+        self.toggles[key] = toggle
         name = label(title)
         name.setFixedWidth(170)
         scale = 10 ** digits
@@ -448,6 +495,7 @@ class Window(QScrollArea):
 
     def state(self):
         return {"sliders": {k: s.value() for k, s in self.sliders.items()},
+                "on": {k: t.isChecked() for k, t in self.toggles.items()},
                 "crop": self.crop.isChecked(), "copy": self.copy.isChecked(),
                 "dry": self.dry.isChecked(), "folder": self.folder.text()}
 
@@ -455,6 +503,8 @@ class Window(QScrollArea):
         for key, value in state.get("sliders", {}).items():
             if key in self.sliders:
                 self.sliders[key].setValue(value)
+        for key, toggle in self.toggles.items():
+            toggle.setChecked(state.get("on", {}).get(key, True))
         for key in ("crop", "copy", "dry"):
             if key in state:
                 getattr(self, key).setChecked(state[key])
@@ -535,7 +585,13 @@ class Window(QScrollArea):
             return
         args = [folder]
         for key, get in self.values.items():
-            args += [f"--{key}", str(get())]
+            value = get()
+            if not self.toggles[key].isChecked():
+                if key == "face-sharp":
+                    args.append("--no-blur")  # порог остаётся: он нужен поиску смаза
+                else:
+                    value = 1.01 if key == "blink" else 0
+            args += [f"--{key}", str(value)]
         for on, flag in ((not self.crop.isChecked(), "--no-crop"),
                          (self.copy.isChecked(), "--copy"), (self.dry.isChecked(), "--dry-run")):
             if on:

@@ -1,10 +1,10 @@
 {
-  "version": "3.0",
+  "version": "3.1",
   "files": {
-    "raw_sorter.py": "7d22d82810382d258d2bcaa7feb68334c5c783875aea34601ece6a5d27e6be81",
-    "raw_sorter_app.pyw": "5217746047d3ef4afcd490ebf2519948476d3ab5d3901cb898b65aa389e4e120",
+    "raw_sorter.py": "9a3200b644cb2b8cb5ea5259be74f820bc3788f8e1e8da8bcc616c0d2b7ffc87",
+    "raw_sorter_app.pyw": "fc74d7d572019e7e66e44eb9e828e9e66e5ba33c7e019b764f3f99ab1e2185f3",
     "updater.py": "273cd1b3b11a178f7471233bf6b8c3bd8f533eb1e79a9dedaa7b9e4c1dc9ec44",
-    "i18n.py": "c7c64d32193ef8a099e6a29cdf0c2f619e09d18b2a317d5941ee382e36ca2922",
+    "i18n.py": "95b2aed725a41e0802e70c602d7a6c32a5e3795cefae6e8f8201409236501939",
     "smaz.ico": "55bcbfb5166b7446cdc25a6be56d9482e98a9f73c38dc814c7909503df8fd3b6"
   }
 }
