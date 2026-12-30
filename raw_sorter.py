@@ -28,6 +28,7 @@ CLOSED_DIR, BLUR_DIR = "_закрытые_глаза", "_расфокус"
 SIMILAR_DIR = "_похожие"
 PAUSE = threading.Event()  # кнопка «Пауза»
 STOP = threading.Event()  # окно включает его кнопкой «Остановить»
+EXPOSURE_DIR = "_экспозиция"
 MOTION_DIR, MOUTH_DIR, CROP_DIR = "_смаз", "_открытый_рот", "_обрезанное_лицо"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
              "face_landmarker/float16/1/face_landmarker.task")
@@ -57,6 +58,8 @@ def embedded_jpeg(path):
     angle = {3: 180, 6: 270, 8: 90}.get(tiff_orientation(data))
     if angle:
         img = img.rotate(angle, expand=True)
+    elif data[:2] not in (b"II", b"MM"):
+        img = ImageOps.exif_transpose(img)
     img = img.convert("RGB")
     return np.array(img)
 
@@ -173,6 +176,13 @@ def is_cropped(box, width, height):
     return x <= margin or y <= margin or x + bw >= width - margin or y + bh >= height - margin
 
 
+def exposure_score(gray):
+    """0..1: насколько участок пересвечен или слишком тёмный."""
+    mean = float(gray.mean())
+    return float(min(1.0, max((mean - 145) / 100, (95 - mean) / 90,
+                              np.mean(gray >= 250) * 2, np.mean(gray <= 5) * 1.2, 0)))
+
+
 def motion_score(gray, box):
     """0..1: насколько контуры вокруг лица вытянуты в одном направлении."""
     x, y, bw, bh = box
@@ -207,7 +217,8 @@ def analyze(rgb, detector, blink_limit):
         mouth = max((s["jawOpen"] for s in states
                      if (s["mouthSmileLeft"] + s["mouthSmileRight"]) / 2 < 0.4), default=0.0)
         best_box = max(measured, key=lambda m: m[0])[1]
-        extra = dict(mouth=mouth, motion=motion_score(gray, best_box),
+        x, y, bw, bh = (max(int(v), 0) for v in best_box)
+        extra = dict(exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
                      cropped=any(is_cropped(b, w, h) for b in in_focus))
         return closed, float(sharp), len(faces), int(biggest), len(states), extra
 
@@ -215,7 +226,7 @@ def analyze(rgb, detector, blink_limit):
     small = cv2.resize(gray, (1600, max(int(1600 * h / w), 8)), interpolation=cv2.INTER_AREA)
     tiles = [laplacian(t) for row in np.array_split(small, 8)
              for t in np.array_split(row, 8, axis=1)]
-    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(mouth=0.0, motion=0.0, cropped=False)
+    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
 
 
 def signature(rgb):
@@ -275,6 +286,7 @@ def main():
                     help="порог похожести соседних кадров 0..1, 0 = не искать серии")
     ap.add_argument("--mouth", type=float, default=0.3, help="порог открытого рта, 0 = выкл.")
     ap.add_argument("--motion", type=float, default=0.35, help="порог смаза, 0 = выкл.")
+    ap.add_argument("--exposure", type=float, default=0.5, help="порог экспозиции, 0 = выкл.")
     ap.add_argument("--no-crop", action="store_true", help="не искать обрезанные лица")
     args = ap.parse_args()
     globals()["FOCUS_RATIO"] = args.focus_ratio
@@ -312,6 +324,7 @@ def main():
                          and sharp < args.face_sharp * 3)
             target = (MOTION_DIR if moved else
                       BLUR_DIR if blurred else
+                      EXPOSURE_DIR if args.exposure and extra["exposure"] > args.exposure else
                       CLOSED_DIR if closed else
                       MOUTH_DIR if args.mouth and extra["mouth"] > args.mouth else
                       CROP_DIR if extra["cropped"] and not args.no_crop else "")
@@ -340,16 +353,16 @@ def main():
         report = csv.writer(out, delimiter=";")
         report.writerow(["файл", "серия", "похожесть", "лиц", "ширина лица",
                          "глаза проверены", "глаза закрыты", "резкость", "рот", "смаз",
-                         "лицо обрезано", "решение"])
+                         "лицо обрезано", "экспозиция", "решение"])
         for f in frames:
             if "error" in f:
-                report.writerow([f["path"].name, *[""] * 10, "ошибка: " + f["error"]])
+                report.writerow([f["path"].name, *[""] * 11, "ошибка: " + f["error"]])
                 continue
             if f["target"] and not args.dry_run:
                 move_with_sidecars(f["path"], folder / f["target"], args.copy)
             report.writerow([f["path"].name, f["series"], number(f["alike"]), f["count"],
                              f["width"], f["checked"], f["closed"], number(f["sharp"]),
-                             number(f["mouth"]), number(f["motion"]), f["cropped"],
+                             number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]),
                              f["target"] or "оставлено"])
 
 

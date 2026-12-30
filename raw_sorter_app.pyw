@@ -13,8 +13,8 @@ from collections import Counter
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import (QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtGui import QIcon, QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtWidgets import (QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 import i18n
@@ -42,8 +42,34 @@ QPushButton#undo:pressed, QPushButton#undo[busy="true"] { background: #2f343b; }
 QPushButton:disabled, QPushButton#undo:disabled { color: #9aa3b8; border: 1px solid #c3ccdd; background: #eef1f7; }
 """
 
+# замены цветов для тёмной темы
+DARK = {"#eaf1fb": "#14171f", "#f9fbff": "#1d212c", "#dbe5f5": "#2c3344", "background: white": "background: #262b38",
+        "#111a3a": "#e8ecf6", "#f0f4fd": "#2b3142", "#d5def2": "#3a4358", "#cfdaf0": "#3a4358",
+        "#eef1f7": "#232734", "#55607e": "#a9b3c9"}
+
+
+def apply_theme(app, theme):
+    style = STYLE + "QLabel#muted { color: #55607e; font-size: 12px; }"
+    colors = {"Window": "#eaf1fb", "Base": "#ffffff", "Text": "#111a3a", "WindowText": "#111a3a",
+              "Button": "#ffffff", "ButtonText": "#111a3a", "Highlight": "#3b72f6"}
+    if theme == "dark":
+        for light, dark in DARK.items():
+            style = style.replace(light, dark)
+        colors.update(Window="#14171f", Base="#262b38", Text="#e8ecf6", WindowText="#e8ecf6",
+                      Button="#262b38", ButtonText="#e8ecf6")
+        style += ("QMenuBar, QMenu { background: #1d212c; color: #e8ecf6; }"
+                  "QMenuBar::item:selected, QMenu::item:selected { background: #3b72f6; color: white; }")
+    palette = app.style().standardPalette()
+    for role, color in colors.items():
+        palette.setColor(getattr(QPalette, role), QColor(color))
+    app.setPalette(palette)
+    app.setStyleSheet(style)
+
+
 # ключ, название, мин, макс, по умолчанию, знаков, цвет, описание, вправо, влево
 SLIDERS = [
+    ("exposure", "Экспозиция", 0, .9, .5, 2, "#8b6f47", "Пересвет или недосвет лица (0 = выкл.)",
+     "Вправо: только сильный пере- или недосвет", "Влево: даже небольшие отклонения"),
     ("blink", "Закрытые глаза", 0, .9, .5, 2, "#e11d2e", "Насколько уверенно глаза должны быть закрыты",
      "Вправо: только полностью закрытые", "Влево: даже прикрытые и прищуренные"),
     ("face-sharp", "Размытое лицо", 0, 95, 80, 0, "#06b6d4", "Насколько размытым должно быть лицо",
@@ -194,6 +220,13 @@ class Icon(QWidget):
                     angle = math.tau * i / 8
                     self.person(p, 76 + radius * math.cos(angle), radius * math.sin(angle),
                                 int(70 - 45 * self.level))
+        elif k == "exposure":  # вправо: солнце ярче, лучи длиннее
+            sun = QPointF(58, 23)
+            p.setBrush(self.color)
+            p.drawEllipse(sun, 4 + 5 * self.level, 4 + 5 * self.level)
+            for i in range(8):
+                x, y = math.cos(math.tau * i / 8), math.sin(math.tau * i / 8)
+                p.drawLine(sun + QPointF(13 * x, 13 * y), sun + QPointF((14 + 7 * self.level) * x, (14 + 7 * self.level) * y))
         elif k == "similar":
             for i in range(3):
                 p.drawRoundedRect(QRectF(34 + i * 14, 8 + i * 3, 24, 26), 5, 5)
@@ -268,9 +301,12 @@ class Window(QScrollArea):
         box.addWidget(label("Сохраните свои настройки под именем и выбирайте их одним щелчком."))
         line = QHBoxLayout()
         self.presets = QComboBox()
+        self.presets.setItemDelegate(QStyledItemDelegate(self.presets))  # иначе цвет текста берётся от поля
         self.presets.addItems(sorted(read_json(PRESETS)))
         self.presets.currentIndexChanged.connect(lambda i: self.presets.setStyleSheet(
-            "QComboBox{background:#3b72f6;color:white;font-weight:700;border-radius:8px;padding:8px}" if i >= 0 else ""))
+            "QComboBox{background:#3b72f6;color:white;font-weight:700;border-radius:8px;padding:8px}"
+            "QComboBox QAbstractItemView{background:white;color:#111a3a;"
+            "selection-background-color:#3b72f6;selection-color:white}" if i >= 0 else ""))
         self.presets.setCurrentIndex(-1)
         self.presets.textActivated.connect(lambda n: self.apply_state(read_json(PRESETS).get(n, {})))
         line.addWidget(self.presets, 1)
@@ -292,7 +328,7 @@ class Window(QScrollArea):
         box = card(root)
         box.addWidget(label("Лицо и мимика", "h2"))
         box.addWidget(label("Резкость, глаза, рот и положение лица в кадре."))
-        for key in ("face-sharp", "blink", "mouth"):
+        for key in ("face-sharp", "exposure", "blink", "mouth"):
             box.addWidget(self.slider_row(*specs[key]))
         self.crop = self.check(box, "Отбирать обрезанные лица", "Переносить кадры, где лицо обрезано краем кадра.", True)
 
@@ -373,7 +409,7 @@ class Window(QScrollArea):
             f"QSlider::sub-page:horizontal{{border-radius:9px;background:{color}}}"
             f"QSlider::handle:horizontal{{width:16px;margin:-3px 0;border-radius:12px;background:white;border:4px solid {color}}}")
         hint = label(about)
-        hint.setStyleSheet("color:#55607e;font-size:12px")
+        hint.setObjectName("muted")
         last = [slider.value()]
 
         def moved(v):
@@ -404,7 +440,8 @@ class Window(QScrollArea):
         item.setChecked(on)
         item.setStyleSheet("font-weight:700")
         note = label(about)
-        note.setStyleSheet("margin-left:24px;color:#55607e;font-size:12px")
+        note.setObjectName("muted")
+        note.setContentsMargins(24, 0, 0, 0)
         box.addWidget(item)
         box.addWidget(note)
         return item
@@ -612,7 +649,8 @@ class Main(QMainWindow):
         menu = self.menuBar().addMenu("Файл")
         menu.addAction("Выбрать папку...", self.page.browse)
         menu.addAction("Выход", self.close)
-        menu = self.menuBar().addMenu("Язык")
+        settings = self.menuBar().addMenu("Настройки")
+        menu = settings.addMenu("Язык")
         group = QActionGroup(self)
         for code, title in (("ru", "Русский"), ("be", "Беларуская"), ("en", "English")):
             item = menu.addAction(title)
@@ -620,6 +658,15 @@ class Main(QMainWindow):
             item.setChecked(code == i18n.LANG)
             item.triggered.connect(lambda _=False, c=code: self.set_language(c))
             group.addAction(item)
+        menu = settings.addMenu("Тема")
+        themes = QActionGroup(self)
+        current = read_json(SETTINGS).get("theme", "light")
+        for code, title in (("light", "Светлая"), ("dark", "Тёмная")):
+            item = menu.addAction(title)
+            item.setCheckable(True)
+            item.setChecked(code == current)
+            item.triggered.connect(lambda _=False, c=code: self.set_theme(c))
+            themes.addAction(item)
         menu = self.menuBar().addMenu("Справка")
         menu.addAction("Проверить обновления", self.update_program)
         menu.addSeparator()
@@ -627,7 +674,32 @@ class Main(QMainWindow):
             "О программе", NAME + "\n\n" + tr("Сортирует фотографии по резкости, глазам, мимике и похожести.")))
         menu.addAction("Автор", self.author)
         menu.addAction("Версия", lambda: self.info("Версия", f"{tr('Версия')} {updater.current_version()}"))
+        self.new_version = QPushButton("Есть новая версия. Обновить")
+        self.new_version.setStyleSheet("background:#2563eb;color:white;border:none;border-radius:6px;padding:3px 12px")
+        self.new_version.clicked.connect(self.update_program)
+        self.new_version.hide()
+        self.menuBar().setCornerWidget(self.new_version, Qt.TopRightCorner)
+        self.found = Signals()
+        self.found.done.connect(self.show_new_version)
         self.retranslate()
+        threading.Thread(target=self.quiet_check, daemon=True).start()
+
+    def quiet_check(self):
+        try:
+            new = self.updater.check()
+            if new:
+                self.found.done.emit(new["version"])
+        except Exception:
+            pass  # нет сети или сайта: при запуске не мешаем
+
+    def show_new_version(self, _):
+        # угловой виджет пересчитывает ширину, только если поставить его заново
+        self.menuBar().setCornerWidget(self.new_version, Qt.TopRightCorner)
+        self.new_version.show()
+
+    def set_theme(self, code):
+        write_json(SETTINGS, {**read_json(SETTINGS), "theme": code})
+        apply_theme(QApplication.instance(), code)
 
     def set_language(self, code):
         i18n.LANG = code
@@ -699,13 +771,11 @@ class Main(QMainWindow):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    palette = app.style().standardPalette()  # всегда светлая тема
-    for role, color in ((QPalette.Window, "#eaf1fb"), (QPalette.Base, "#ffffff"), (QPalette.Text, "#111a3a"),
-                        (QPalette.WindowText, "#111a3a"), (QPalette.ButtonText, "#111a3a"),
-                        (QPalette.Highlight, "#3b72f6")):
-        palette.setColor(role, QColor(color))
-    app.setPalette(palette)
-    app.setStyleSheet(STYLE)
+    if sys.platform == "win32":  # чтобы на панели задач был значок SMAZ, а не Python
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Svetlov.SMAZ")
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("smaz.ico"))))
+    apply_theme(app, read_json(SETTINGS).get("theme", "light"))
     try:
         i18n.LANG = json.loads(SETTINGS.read_text(encoding="utf-8"))["lang"]
     except (OSError, ValueError, KeyError):

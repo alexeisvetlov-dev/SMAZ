@@ -1,4 +1,6 @@
 ﻿[Setup]
+SetupIconFile=smaz.ico
+UninstallDisplayIcon={app}\smaz.ico
 AppName=SMAZ
 AppVersion=1.0
 AppPublisher=Alexei Svetlov
@@ -19,8 +21,8 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Source: "dist\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
-Name: "{userdesktop}\SMAZ"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\raw_sorter_app.pyw"""; WorkingDir: "{app}"
-Name: "{userprograms}\SMAZ"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\raw_sorter_app.pyw"""; WorkingDir: "{app}"
+Name: "{userdesktop}\SMAZ"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\raw_sorter_app.pyw"""; WorkingDir: "{app}"; IconFilename: "{app}\smaz.ico"; AppUserModelID: "Svetlov.SMAZ"
+Name: "{userprograms}\SMAZ"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\raw_sorter_app.pyw"""; WorkingDir: "{app}"; IconFilename: "{app}\smaz.ico"; AppUserModelID: "Svetlov.SMAZ"
 
 [Run]
 Filename: "{app}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Устанавливаю компоненты Windows..."; Flags: shellexec waituntilterminated
