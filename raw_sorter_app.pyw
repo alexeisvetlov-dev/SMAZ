@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
 from PySide6.QtGui import QIcon, QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import (QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QToolTip, QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 import i18n
@@ -40,6 +40,8 @@ QPushButton#go { color: white; border: none; padding: 13px 44px;
   background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #3b72f6, stop:1 #7b45f0); }
 QPushButton#undo { background: #dc2626; color: white; border: none; font-size: 18px; font-weight: 800; padding: 16px; }
 QPushButton#undo:pressed, QPushButton#undo[busy="true"] { background: #2f343b; }
+QLabel#help { background: #3b72f6; color: white; border-radius: 11px; font-weight: 800; }
+QToolTip { background: #f9fbff; color: #111a3a; border: 1px solid #cfdaf0; padding: 6px; }
 QPushButton:disabled, QPushButton#undo:disabled { color: #9aa3b8; border: 1px solid #c3ccdd; background: #eef1f7; }
 """
 
@@ -59,7 +61,8 @@ def apply_theme(app, theme):
         colors.update(Window="#14171f", Base="#262b38", Text="#e8ecf6", WindowText="#e8ecf6",
                       Button="#262b38", ButtonText="#e8ecf6")
         style += ("QMenuBar, QMenu { background: #1d212c; color: #e8ecf6; }"
-                  "QMenuBar::item:selected, QMenu::item:selected { background: #3b72f6; color: white; }")
+                  "QMenuBar::item:selected, QMenu::item:selected { background: #3b72f6; color: white; }"
+                  "QToolTip { background: #252a37; color: #e8ecf6; border: 1px solid #424a60; }")
     palette = app.style().standardPalette()
     for role, color in colors.items():
         palette.setColor(getattr(QPalette, role), QColor(color))
@@ -180,6 +183,35 @@ class Content(QWidget):
                 child.setEnabled(on)
         self.hatch.setVisible(not on)
         self.hatch.raise_()
+
+
+MEMO = [("Хороший кадр", 4, "#16a34a", "зелёная"), ("Лишний в серии", 3, "", "без метки"),
+        ("Расфокус, смаз", 1, "#dc2626", "красная"), ("Закрытые глаза", 2, "#d97706", "жёлтая"),
+        ("Отвернулся, открытый рот", 2, "#9333ea", "фиолетовая"), ("Экспозиция, обрезанное лицо", 2, "#2563eb", "синяя")]
+
+
+def memo():
+    """Таблица оценок для всплывающей подсказки."""
+    rows = "".join(
+        f"<tr><td>{tr(what)}</td><td>{'★' * stars}</td>"
+        f"<td><span style='color:{color}'>{'●' if color else ''}</span> {tr(name)}</td></tr>"
+        for what, stars, color, name in MEMO)
+    return f"<p><b>{tr('Что означают оценки и метки')}</b></p><table cellspacing='0' cellpadding='4'>{rows}</table>"
+
+
+class Help(QLabel):
+    """Значок «?»: памятка появляется при наведении или щелчке."""
+    def __init__(self):
+        super().__init__("?")
+        self.setObjectName("help")
+        self.setFixedSize(22, 22)
+        self.setAlignment(Qt.AlignCenter)
+        self.setCursor(Qt.WhatsThisCursor)
+
+    def enterEvent(self, event):
+        QToolTip.showText(self.mapToGlobal(self.rect().bottomLeft()), memo(), self, self.rect(), 60000)
+
+    mousePressEvent = enterEvent
 
 
 def put(widget, text):
@@ -391,6 +423,8 @@ class Window(QScrollArea):
         self.ru_labels = QCheckBox("Русские названия меток")
         line.addWidget(self.mode, 1)
         line.addWidget(self.ru_labels)
+        self.help = Help()
+        line.addWidget(self.help)
         line = QHBoxLayout()
         box.addLayout(line)
         columns = QVBoxLayout(), QVBoxLayout()
@@ -517,6 +551,7 @@ class Window(QScrollArea):
     def mode_changed(self, index):
         self.copy.setEnabled(index == 0)
         self.ru_labels.setEnabled(index == 1)
+        self.help.setVisible(index == 1)
 
     def state(self):
         return {"sliders": {k: s.value() for k, s in self.sliders.items()},
