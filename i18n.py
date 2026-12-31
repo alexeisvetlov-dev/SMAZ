@@ -135,6 +135,13 @@ T.update({
 })
 
 
+T.update({
+ "Включите, если Lightroom на русском и цветные метки в нём белые.\nНазвания меток должны совпадать с набором меток в Lightroom.":
+ ("Уключыце, калі Lightroom на рускай і каляровыя меткі ў ім белыя.\nНазвы метак павінны супадаць з наборам метак у Lightroom.",
+  "Turn on if your Lightroom is in Russian and colour labels show as white.\nLabel names must match the label set in Lightroom."),
+})
+
+
 def tr(text):
     if LANG == "ru" or text not in T:
         return text

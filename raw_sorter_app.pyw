@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
-from PySide6.QtGui import QIcon, QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtGui import QFontMetricsF, QLinearGradient, QIcon, QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (QToolTip, QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
@@ -222,6 +222,94 @@ class Help(QLabel):
         QToolTip.showText(self.mapToGlobal(self.rect().bottomLeft()), memo(), self, self.rect(), 60000)
 
     mousePressEvent = enterEvent
+
+
+LABEL_HINT = ("Включите, если Lightroom на русском и цветные метки в нём белые.\n"
+              "Названия меток должны совпадать с набором меток в Lightroom.")
+
+
+class GlowBar(QProgressBar):
+    """Оранжевая «стеклянная» полоса прогресса с таймером справа."""
+    def __init__(self):
+        super().__init__()
+        self.clock = ""
+        self.setMinimumHeight(56)
+
+    def setText(self, text):
+        self.clock = text
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        def gradient(x1, x2, *colors):
+            g = QLinearGradient(x1, 0, x2, 0)
+            for i, color in enumerate(colors):
+                g.setColorAt(i / (len(colors) - 1), QColor(color))
+            return g
+
+        outer = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        p.setPen(QPen(gradient(0, outer.width(), "#ffc4a0", "#ff7a2f"), 1.5))
+        p.setBrush(QColor(120, 120, 135, 45))
+        p.drawRoundedRect(outer, 16, 16)
+        track = outer.adjusted(6, 6, -6, -6)
+        p.setPen(QPen(QColor(150, 150, 160, 110), 1.5))
+        p.setBrush(QColor(60, 60, 70, 60))
+        p.drawRoundedRect(track, 11, 11)
+
+        total, value = self.maximum() - self.minimum(), self.value() - self.minimum()
+        share = value / total if total > 0 and value > 0 else 0
+        if share:
+            fill = QRectF(track.left(), track.top(), max(track.width() * share, 24), track.height())
+            shape = QPainterPath()
+            shape.addRoundedRect(fill, 11, 11)
+            p.setPen(Qt.NoPen)
+            p.fillPath(shape, gradient(fill.left(), fill.right(), "#7d1206", "#e8420a", "#ff8a1f", "#ffd45a"))
+            p.save()
+            p.setClipPath(shape)
+            p.setPen(QPen(QColor(255, 190, 90, 60), 6))
+            x = fill.left() - fill.height()
+            while x < fill.right():  # диагональные полосы
+                p.drawLine(QPointF(x, fill.bottom()), QPointF(x + fill.height(), fill.top()))
+                x += 17
+            p.fillRect(QRectF(fill.left(), fill.top(), fill.width(), fill.height() * .35), QColor(255, 255, 255, 40))
+            p.restore()
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(gradient(fill.left(), fill.right(), "#ff5a1f", "#ffe27a"), 1.5))
+            p.drawPath(shape)
+            # светящийся срез на конце: несколько штрихов от широкого к узкому
+            for width, color in ((12, "#40ff8a1f"), (7, "#70ffb33f"), (3, "#e0ffe27a"), (1.2, "#ffffffff")):
+                p.setPen(QPen(QColor(color), width, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(fill.right() + 4, outer.top() + 3), QPointF(fill.right() - 9, outer.bottom() - 3))
+
+        font = self.font()
+        font.setPixelSize(17)
+        font.setBold(True)
+
+        def text(value, center):
+            path = QPainterPath()
+            metrics = QFontMetricsF(font)
+            path.addText(center.x() - metrics.horizontalAdvance(value) / 2, center.y() + metrics.capHeight() / 2, font, value)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(90, 30, 0, 170), 3.5))  # обводка: читается на любом фоне
+            p.drawPath(path)
+            p.fillPath(path, QColor("white"))
+
+        if value > 0:
+            text(f"{self.value()} / {self.maximum()}", track.center())
+        if self.clock:
+            box = QRectF(track.right() - 112, track.top() + 5, 106, track.height() - 10)
+            p.setPen(QPen(QColor("#ff8a3d"), 1.5))
+            p.setBrush(QColor(50, 30, 25, 190))
+            p.drawRoundedRect(box, 8, 8)
+            c = QPointF(box.left() + 18, box.center().y())
+            p.setPen(QPen(QColor("#e8b090"), 1.6))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(c, 7, 7)
+            p.drawLine(c, c + QPointF(0, -4))
+            p.drawLine(c, c + QPointF(3.5, 2.5))
+            text(self.clock, QPointF(box.center().x() + 12, box.center().y()))
 
 
 def put(widget, text):
@@ -460,15 +548,10 @@ class Window(QScrollArea):
         line.addStretch()
         line.addWidget(self.pause)
         line.addWidget(self.stop)
-        self.bar = QProgressBar()
+        self.bar = GlowBar()
         self.bar.setFormat("%v / %m")
         self.bar.setValue(0)
-        self.left = label("", "timer")  # таймер внутри полосы, справа
-        inside = QHBoxLayout(self.bar)
-        inside.setContentsMargins(0, 0, 6, 0)
-        inside.addStretch()
-        inside.addWidget(self.left)
-        self.bar.setMinimumHeight(30)
+        self.left = self.bar  # таймер рисуется на самой полосе
         actions.addWidget(self.bar)
         self.view = QPushButton("🖼 Просмотр результатов")
         self.view.clicked.connect(self.show_results)
@@ -579,7 +662,8 @@ class Window(QScrollArea):
 
     def mode_changed(self, index):
         self.copy.setEnabled(index == 0)
-        self.ru_labels.setEnabled(index == 1)
+        self.ru_labels.setVisible(index == 1)
+        self.ru_labels.setToolTip(tr(LABEL_HINT))
         self.help.setVisible(index == 1)
 
     def state(self):
@@ -873,6 +957,7 @@ class Main(QMainWindow):
                     w.setPlaceholderText(tr(original))
         for i, text in enumerate(("Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)")):
             self.page.mode.setItemText(i, tr(text))
+        self.page.ru_labels.setToolTip(tr(LABEL_HINT))
         for action in self.findChildren(QAction):
             original = action.property("ru") or action.text()
             if original in i18n.T:

@@ -1,10 +1,10 @@
 {
-  "version": "4.1",
+  "version": "4.2",
   "files": {
     "raw_sorter.py": "e2b3bae0415b15ec2567879d624033963abe05b24430b2c2525cbff8acf923e2",
-    "raw_sorter_app.pyw": "19999d0d4ec6f0315e7dd9b2bc7bd4105c48784119b2bab7fe31b37af6115e07",
+    "raw_sorter_app.pyw": "e7f347a6f4132836b5f2f99b769489f4ced1c0abf2b069ce38f70546665b3212",
     "updater.py": "273cd1b3b11a178f7471233bf6b8c3bd8f533eb1e79a9dedaa7b9e4c1dc9ec44",
-    "i18n.py": "a8419418be6233af5f2084a468450698a402fb823d66675640f0177e09f32a53",
+    "i18n.py": "89a1973444dff329d94c7675c5ec6ac7579494534ee7016e6bf4a63ca558d5f6",
     "smaz.ico": "55bcbfb5166b7446cdc25a6be56d9482e98a9f73c38dc814c7909503df8fd3b6",
     "viewer.py": "444558bed76aea44d1fa85ff2d496f39eccf3a107f1aa1fe86a6d817e7815028"
   }
