@@ -7,7 +7,9 @@
 """
 import argparse
 import csv
+import hashlib
 import io
+import re
 import json
 import shutil
 import sys
@@ -252,6 +254,62 @@ def signature(rgb):
     return (small - small.mean()) / (small.std() + 1e-6)
 
 
+# решение -> (звёзды, цвет метки)
+MARKS = {"": (4, "Green"), SIMILAR_DIR: (3, None), MOTION_DIR: (1, "Red"), BLUR_DIR: (1, "Red"),
+         CLOSED_DIR: (2, "Yellow"), TURN_DIR: (2, "Purple"), MOUTH_DIR: (2, "Purple"),
+         EXPOSURE_DIR: (2, "Blue"), CROP_DIR: (2, "Blue")}
+RU_LABELS = {"Red": "Красный", "Yellow": "Желтый", "Green": "Зеленый", "Blue": "Синий", "Purple": "Фиолетовый"}
+EMPTY_XMP = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"""
+
+
+def get_field(text, name):
+    found = re.search(rf'xmp:{name}="([^"]*)"|<xmp:{name}>([^<]*)</xmp:{name}>', text)
+    return None if not found else found[1] if found[1] is not None else found[2]
+
+
+def set_field(text, name, value):
+    """Меняет только одно поле XMP, остальное (настройки обработки) не трогает."""
+    attribute, element = rf'\s+xmp:{name}="[^"]*"', rf'\s*<xmp:{name}>[^<]*</xmp:{name}>'
+    text = re.sub(element, "", re.sub(attribute, "", text))
+    if value is None:
+        return text
+    found = re.search(r"<rdf:Description\b[^>]*?(?=/?>)", text)
+    if not found:
+        raise ValueError("непонятный XMP, файл не изменён")
+    space = "" if "xmlns:xmp=" in found[0] else ' xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
+    return f'{text[:found.end()]}{space} xmp:{name}="{value}"{text[found.end():]}'
+
+
+def write_marks(path, target, russian):
+    xmp = path.with_suffix(".xmp")
+    existed = xmp.is_file()
+    text = xmp.read_bytes().decode("utf-8") if existed else EMPTY_XMP
+    before = {"rating": get_field(text, "Rating"), "label": get_field(text, "Label")}
+    rating, color = MARKS[target]
+    text = set_field(text, "Rating", rating)
+    text = set_field(text, "Label", RU_LABELS[color] if color and russian else color)
+    data = text.encode("utf-8")
+    xmp.write_bytes(data)
+    before["created"] = None if existed else hashlib.sha256(data).hexdigest()
+    add_to_journal(path.parent, [path.name, xmp.name, before])
+
+
+def add_to_journal(folder, entry):
+    journal = folder / "smaz_undo.json"
+    try:
+        items = json.loads(journal.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        items = []
+    items.append(entry)
+    journal.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+
+
 def remember(folder, source, target, copy):
     """Записывает перенос в журнал, по которому работает кнопка «Откат»."""
     journal = folder / "smaz_undo.json"
@@ -302,6 +360,8 @@ def main():
                     help="порог похожести соседних кадров 0..1, 0 = не искать серии")
     ap.add_argument("--mouth", type=float, default=0.3, help="порог открытого рта, 0 = выкл.")
     ap.add_argument("--motion", type=float, default=0.35, help="порог смаза, 0 = выкл.")
+    ap.add_argument("--marks", action="store_true", help="оценки и метки в XMP вместо переноса")
+    ap.add_argument("--ru-labels", action="store_true", help="русские названия цветных меток")
     ap.add_argument("--turn", type=float, default=0.7, help="порог поворота головы, 0 = выкл.")
     ap.add_argument("--no-blur", action="store_true", help="не отбирать размытые")
     ap.add_argument("--exposure", type=float, default=0.5, help="порог экспозиции, 0 = выкл.")
@@ -377,7 +437,15 @@ def main():
             if "error" in f:
                 report.writerow([f["path"].name, *[""] * 12, "ошибка: " + f["error"]])
                 continue
-            if f["target"] and not args.dry_run:
+            if args.marks and not args.dry_run:
+                if f["path"].suffix.lower() in JPEG_EXT:
+                    print(f"{f['path'].name}: для отдельных JPEG метки не ставятся")
+                else:
+                    try:
+                        write_marks(f["path"], f["target"], args.ru_labels)
+                    except (OSError, ValueError) as e:
+                        print(f"{f['path'].name}: метка не поставлена: {e}")
+            elif f["target"] and not args.dry_run:
                 move_with_sidecars(f["path"], folder / f["target"], args.copy)
             report.writerow([f["path"].name, f["series"], number(f["alike"]), f["count"],
                              f["width"], f["checked"], f["closed"], number(f["sharp"]),

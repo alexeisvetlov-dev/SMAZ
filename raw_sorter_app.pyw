@@ -1,5 +1,6 @@
 """Современное окно для raw_sorter.py. Установка: python -m pip install PySide6"""
 import csv
+import hashlib
 import json
 import re
 import subprocess
@@ -114,6 +115,17 @@ def undo_sort(folder):
     for name, where, copied in reversed(json.loads(journal.read_text(encoding="utf-8"))):
         source, target = folder / name, folder / where
         try:
+            if isinstance(copied, dict):  # метки Lightroom: возвращаем прежние
+                if target.is_file():
+                    data = target.read_bytes()
+                    if copied["created"] == hashlib.sha256(data).hexdigest():
+                        target.unlink()
+                    else:
+                        from raw_sorter import set_field
+                        text = set_field(data.decode("utf-8"), "Rating", copied["rating"])
+                        target.write_bytes(set_field(text, "Label", copied["label"]).encode("utf-8"))
+                    done += 1
+                continue
             if copied and source.is_file() and target.is_file() and source.stat().st_size == target.stat().st_size:
                 target.unlink()  # удаляем только копию, оригинал на месте
             elif not copied and target.is_file() and not source.exists():
@@ -374,6 +386,13 @@ class Window(QScrollArea):
         box.addWidget(label("Дополнительно", "h2"))
         line = QHBoxLayout()
         box.addLayout(line)
+        self.mode = QComboBox()
+        self.mode.addItems(["Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)"])
+        self.ru_labels = QCheckBox("Русские названия меток")
+        line.addWidget(self.mode, 1)
+        line.addWidget(self.ru_labels)
+        line = QHBoxLayout()
+        box.addLayout(line)
         columns = QVBoxLayout(), QVBoxLayout()
         for column in columns:
             line.addLayout(column, 1)
@@ -426,7 +445,9 @@ class Window(QScrollArea):
 
         self.signals.log.connect(self.add_log)
         self.signals.done.connect(self.finished)
+        self.mode.currentIndexChanged.connect(self.mode_changed)
         self.apply_state(read_json(SETTINGS).get("last", {}))
+        self.mode_changed(self.mode.currentIndex())
 
     def slider_row(self, key, title, low, high, start, digits, color, about, right, left):
         row = QFrame()
@@ -493,9 +514,14 @@ class Window(QScrollArea):
         box.addWidget(note)
         return item
 
+    def mode_changed(self, index):
+        self.copy.setEnabled(index == 0)
+        self.ru_labels.setEnabled(index == 1)
+
     def state(self):
         return {"sliders": {k: s.value() for k, s in self.sliders.items()},
                 "on": {k: t.isChecked() for k, t in self.toggles.items()},
+                "mode": self.mode.currentIndex(), "ru_labels": self.ru_labels.isChecked(),
                 "crop": self.crop.isChecked(), "copy": self.copy.isChecked(),
                 "dry": self.dry.isChecked(), "folder": self.folder.text()}
 
@@ -505,6 +531,8 @@ class Window(QScrollArea):
                 self.sliders[key].setValue(value)
         for key, toggle in self.toggles.items():
             toggle.setChecked(state.get("on", {}).get(key, True))
+        self.mode.setCurrentIndex(state.get("mode", 0))
+        self.ru_labels.setChecked(state.get("ru_labels", False))
         for key in ("crop", "copy", "dry"):
             if key in state:
                 getattr(self, key).setChecked(state[key])
@@ -592,7 +620,8 @@ class Window(QScrollArea):
                 else:
                     value = 1.01 if key == "blink" else 0
             args += [f"--{key}", str(value)]
-        for on, flag in ((not self.crop.isChecked(), "--no-crop"),
+        for on, flag in ((self.mode.currentIndex() == 1, "--marks"), (self.ru_labels.isChecked(), "--ru-labels"),
+                         (not self.crop.isChecked(), "--no-crop"),
                          (self.copy.isChecked(), "--copy"), (self.dry.isChecked(), "--dry-run")):
             if on:
                 args.append(flag)
@@ -773,6 +802,8 @@ class Main(QMainWindow):
                 if original in i18n.T:
                     w.setProperty("ru", original)
                     w.setPlaceholderText(tr(original))
+        for i, text in enumerate(("Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)")):
+            self.page.mode.setItemText(i, tr(text))
         for action in self.findChildren(QAction):
             original = action.property("ru") or action.text()
             if original in i18n.T:

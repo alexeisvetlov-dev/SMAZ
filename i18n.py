@@ -104,6 +104,13 @@ T.update({
 })
 
 
+T.update({
+ "Переносить в папки": ("Пераносіць у папкі", "Move into folders"),
+ "Оценки и метки для Lightroom (файлы на месте)": ("Адзнакі і меткі для Lightroom (файлы на месцы)", "Lightroom ratings and labels (files stay)"),
+ "Русские названия меток": ("Рускія назвы метак", "Russian label names"),
+})
+
+
 def tr(text):
     if LANG == "ru" or text not in T:
         return text
