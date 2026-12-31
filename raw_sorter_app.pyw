@@ -228,6 +228,11 @@ LABEL_HINT = ("Включите, если Lightroom на русском и цв�
               "Названия меток должны совпадать с набором меток в Lightroom.")
 
 
+CACHE_TEXT = ("Будут удалены миниатюры и списки для окна «Просмотр результатов» по всем папкам.\n\n"
+              "Ваши фотографии, XMP, отчёты, настройки и пресеты не удаляются, «ОТКАТ» продолжит работать.\n"
+              "Чтобы снова открыть просмотр, папку нужно будет отсортировать заново.\n\nУдалить?")
+
+
 class GlowBar(QProgressBar):
     """Оранжевая «стеклянная» полоса прогресса с таймером справа."""
     def __init__(self):
@@ -660,7 +665,16 @@ class Window(QScrollArea):
         box.addWidget(note)
         return item
 
+    def show_sessions(self):
+        if self.running:
+            QMessageBox.information(self, "SMAZ", tr("Дождитесь окончания сортировки или остановите её."))
+            return
+        from viewer import Sessions
+        Sessions(self).exec()
+
     def show_results(self):
+        if not self.folder.text().strip():
+            return self.show_sessions()
         folder = Path(self.folder.text().strip())
         from raw_sorter import preview_dir
         if not self.folder.text().strip() or not (preview_dir(folder) / "results.json").is_file():
@@ -898,8 +912,10 @@ class Main(QMainWindow):
         self.resize(900, 940)
         menu = self.menuBar().addMenu("Файл")
         menu.addAction("Выбрать папку...", self.page.browse)
+        menu.addAction("Мои съёмки...", self.page.show_sessions)
         menu.addAction("Выход", self.close)
         settings = self.menuBar().addMenu("Настройки")
+        settings.addAction("Очистить кеш...", self.clear_cache)
         menu = settings.addMenu("Язык")
         group = QActionGroup(self)
         for code, title in (("ru", "Русский"), ("be", "Беларуская"), ("en", "English")):
@@ -933,6 +949,24 @@ class Main(QMainWindow):
         self.found.done.connect(self.show_new_version)
         self.retranslate()
         threading.Thread(target=self.quiet_check, daemon=True).start()
+
+    def clear_cache(self):
+        if self.page.running:
+            self.info("Очистить кеш...", "Дождитесь окончания сортировки или остановите её.")
+            return
+        from raw_sorter import preview_dir
+        base = preview_dir(".").parent
+        files = [p for p in base.rglob("*") if p.is_file()] if base.is_dir() else []
+        if not files:
+            self.info("Очистить кеш...", "Кеш пуст.")
+            return
+        size = sum(p.stat().st_size for p in files) / 1024 / 1024
+        text = (tr(CACHE_TEXT) + f"\n\n{tr('Файлов:')} {len(files)}, {size:.1f} MB\n{base}")
+        if not self.page.confirm(text):
+            return
+        shutil.rmtree(base, ignore_errors=True)
+        left = sum(p.is_file() for p in base.rglob("*")) if base.is_dir() else 0
+        self.info("Очистить кеш...", f"{tr('Удалено файлов:')} {len(files) - left}")
 
     def quiet_check(self):
         try:

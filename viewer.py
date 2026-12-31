@@ -1,5 +1,6 @@
 """Окно «Просмотр результатов»: фильтр по критериям и перенос кадров туда и обратно."""
 import json
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
@@ -58,11 +59,11 @@ def place(folder, row, rejected):
 
 
 class Viewer(QDialog):
-    def __init__(self, parent, folder):
+    def __init__(self, parent, folder, done_text="Съёмка просмотрена"):
         super().__init__(parent)
         self.folder, self.cache, self.filter = folder, raw_sorter.preview_dir(folder), ""
         self.data = json.loads((self.cache / "results.json").read_text(encoding="utf-8"))
-        self.setWindowTitle(tr("Просмотр результатов"))
+        self.setWindowTitle(f"{tr('Просмотр результатов')}: {folder}")
         self.resize(1100, 720)
         root = QVBoxLayout(self)
         tags = QHBoxLayout()
@@ -105,6 +106,7 @@ class Viewer(QDialog):
         keep = self.button(tr("Дальше (Enter)"), self.next)
         side.addWidget(self.swap)
         side.addWidget(keep)
+        side.addWidget(self.button(tr(done_text), self.finish))
         QShortcut(QKeySequence("Space"), self, self.toggle)
         QShortcut(QKeySequence("Return"), self, self.next)
         self.list.currentRowChanged.connect(self.show_item)
@@ -116,6 +118,13 @@ class Viewer(QDialog):
         button.setFocusPolicy(Qt.NoFocus)
         button.clicked.connect(action)
         return button
+
+    def finish(self):
+        """Отмечает съёмку просмотренной и закрывает окно."""
+        info = raw_sorter.read_info(self.cache) or dict(folder=str(self.folder.resolve()), date=time.time())
+        info["reviewed"] = True
+        (self.cache / "info.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        self.accept()
 
     def apply_filter(self, key):
         visible = []
@@ -173,3 +182,75 @@ class Viewer(QDialog):
         self.data = [row if r["name"] == row["name"] else r for r in self.data]
         (self.cache / "results.json").write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
         self.show_item()  # остаёмся на кадре: сразу видно результат
+
+
+def sessions():
+    """Все отсортированные съёмки, сначала самые старые."""
+    base = raw_sorter.preview_dir(".").parent
+    found = []
+    for directory in base.iterdir() if base.is_dir() else []:
+        info = raw_sorter.read_info(directory)
+        if info.get("folder") and (directory / "results.json").is_file():
+            rows = json.loads((directory / "results.json").read_text(encoding="utf-8"))
+            info["rejected"] = sum(bool(r["target"]) for r in rows)
+            found.append(info)
+    return sorted(found, key=lambda i: i.get("date", 0))
+
+
+class Sessions(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Мои съёмки"))
+        self.resize(780, 440)
+        box = QVBoxLayout(self)
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(lambda _: self.open_one())
+        box.addWidget(self.list)
+        line = QHBoxLayout()
+        box.addLayout(line)
+        for text, action in (("Открыть выбранную", self.open_one),
+                             ("Смотреть непросмотренные по очереди", self.open_queue),
+                             ("Закрыть", self.accept)):
+            button = QPushButton(tr(text))
+            button.setAutoDefault(False)
+            button.clicked.connect(action)
+            line.addWidget(button)
+        self.fill()
+
+    def fill(self):
+        current = self.list.currentRow()
+        self.list.clear()
+        for info in sessions():
+            if not Path(info["folder"]).is_dir():
+                state = tr("папка недоступна (диск не подключён?)")
+            else:
+                state = tr("просмотрено ✓") if info.get("reviewed") else tr("не просмотрено")
+            day = time.strftime("%d.%m.%Y %H:%M", time.localtime(info.get("date", 0)))
+            item = QListWidgetItem(f"{day}   {info['folder']}\n{tr('Отбраковано:')} {info['rejected']}   ·   {state}")
+            item.setData(Qt.UserRole, info)
+            self.list.addItem(item)
+        if not self.list.count():
+            self.list.addItem(tr("Пока нет отсортированных съёмок."))
+        self.list.setCurrentRow(max(current, 0))
+
+    def show_folder(self, folder, done_text):
+        """True, если пользователь отметил съёмку просмотренной."""
+        try:
+            return Viewer(self, Path(folder), done_text).exec() == QDialog.Accepted
+        except (OSError, ValueError) as e:
+            self.list.currentItem().setText(str(e))
+            return False
+
+    def open_one(self):
+        info = self.list.currentItem() and self.list.currentItem().data(Qt.UserRole)
+        if info and Path(info["folder"]).is_dir():
+            self.show_folder(info["folder"], "Съёмка просмотрена")
+            self.fill()
+
+    def open_queue(self):
+        queue = [i for i in sessions() if not i.get("reviewed") and Path(i["folder"]).is_dir()]
+        for number, info in enumerate(queue, 1):
+            last = number == len(queue)
+            if not self.show_folder(info["folder"], "Готово" if last else "Готово, следующая съёмка →"):
+                break  # окно закрыли крестиком: очередь останавливаем
+        self.fill()

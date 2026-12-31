@@ -277,7 +277,8 @@ def cleanup_previews(folder):
     base = preview_dir(folder).parent
     if base.is_dir():
         for old in base.iterdir():
-            if old != preview_dir(folder) and time.time() - old.stat().st_mtime > 30 * 86400:
+            if (old != preview_dir(folder) and read_info(old).get("reviewed", True)
+                    and time.time() - old.stat().st_mtime > 30 * 86400):
                 shutil.rmtree(old, ignore_errors=True)
 
 
@@ -295,6 +296,15 @@ def save_results(folder, frames, mode, russian):
              and (folder / r["target"] / r["name"]).is_file()]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    info = dict(folder=str(Path(folder).resolve()), date=time.time(), reviewed=False)
+    (path.parent / "info.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+
+
+def read_info(directory):
+    try:
+        return json.loads((directory / "info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def save_preview(folder, path, rgb, faces):
