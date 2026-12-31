@@ -13,7 +13,7 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
+from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
 from PySide6.QtGui import QFontMetricsF, QLinearGradient, QIcon, QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (QToolTip, QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
@@ -36,7 +36,7 @@ QLabel#h2 { font-size: 15px; font-weight: 700; }
 QLabel#value { background: #f0f4fd; border: 1px solid #d5def2; border-radius: 8px; font-weight: 700; }
 QLineEdit, QPlainTextEdit { background: white; border: 1px solid #cfdaf0; border-radius: 10px; padding: 8px; }
 QPushButton { background: white; border: 1px solid #3552e0; border-radius: 10px; padding: 10px 26px; font-weight: 700; }
-QPushButton#go { color: white; border: none; padding: 13px 44px;
+QPushButton#go { color: white; border: none; padding: 15px 56px; font-size: 19px; font-weight: 800;
   background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #3b72f6, stop:1 #7b45f0); }
 QPushButton#undo { background: #dc2626; color: white; border: none; font-size: 18px; font-weight: 800; padding: 16px; }
 QPushButton#undo:pressed, QPushButton#undo[busy="true"] { background: #2f343b; }
@@ -234,6 +234,26 @@ class GlowBar(QProgressBar):
         super().__init__()
         self.clock = ""
         self.setMinimumHeight(56)
+        self.shown = 0.0  # сколько полосы нарисовано сейчас
+        self.motion = QVariantAnimation(self, duration=900)
+        self.motion.setEasingCurve(QEasingCurve.OutCubic)
+        self.motion.valueChanged.connect(self.move_to)
+        self.valueChanged.connect(self.glide)
+
+    def move_to(self, share):
+        self.shown = share
+        self.update()
+
+    def glide(self, _):
+        total = self.maximum() - self.minimum()
+        share = max(self.value() - self.minimum(), 0) / total if total > 0 else 0.0
+        self.motion.stop()
+        if share < self.shown:  # новый запуск: назад не «отъезжаем»
+            self.move_to(share)
+            return
+        self.motion.setStartValue(float(self.shown))
+        self.motion.setEndValue(float(share))
+        self.motion.start()
 
     def setText(self, text):
         self.clock = text
@@ -259,7 +279,7 @@ class GlowBar(QProgressBar):
         p.drawRoundedRect(track, 11, 11)
 
         total, value = self.maximum() - self.minimum(), self.value() - self.minimum()
-        share = value / total if total > 0 and value > 0 else 0
+        share = self.shown if total > 0 and value > 0 else 0
         if share:
             fill = QRectF(track.left(), track.top(), max(track.width() * share, 24), track.height())
             shape = QPainterPath()
@@ -268,20 +288,11 @@ class GlowBar(QProgressBar):
             p.fillPath(shape, gradient(fill.left(), fill.right(), "#7d1206", "#e8420a", "#ff8a1f", "#ffd45a"))
             p.save()
             p.setClipPath(shape)
-            p.setPen(QPen(QColor(255, 190, 90, 60), 6))
-            x = fill.left() - fill.height()
-            while x < fill.right():  # диагональные полосы
-                p.drawLine(QPointF(x, fill.bottom()), QPointF(x + fill.height(), fill.top()))
-                x += 17
-            p.fillRect(QRectF(fill.left(), fill.top(), fill.width(), fill.height() * .35), QColor(255, 255, 255, 40))
+            p.fillRect(QRectF(fill.left(), fill.top(), fill.width(), fill.height() * .35), QColor(255, 255, 255, 35))
             p.restore()
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(gradient(fill.left(), fill.right(), "#ff5a1f", "#ffe27a"), 1.5))
             p.drawPath(shape)
-            # светящийся срез на конце: несколько штрихов от широкого к узкому
-            for width, color in ((12, "#40ff8a1f"), (7, "#70ffb33f"), (3, "#e0ffe27a"), (1.2, "#ffffffff")):
-                p.setPen(QPen(QColor(color), width, Qt.SolidLine, Qt.RoundCap))
-                p.drawLine(QPointF(fill.right() + 4, outer.top() + 3), QPointF(fill.right() - 9, outer.bottom() - 3))
 
         font = self.font()
         font.setPixelSize(17)
@@ -535,7 +546,7 @@ class Window(QScrollArea):
         actions = card(root)
         line = QHBoxLayout()
         actions.addLayout(line)
-        self.go = QPushButton("✨ Отсортировать")
+        self.go = QPushButton("✨ ОТСОРТИРОВАТЬ")
         self.go.setObjectName("go")
         self.go.clicked.connect(self.start)
         self.pause = QPushButton("❚❚ Пауза")
