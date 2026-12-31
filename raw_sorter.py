@@ -265,10 +265,42 @@ def look_and_smile(states, turn):
     return float(gaze * (1 - min(turn, 1.0))), float(smile)
 
 
+def preview_dir(folder):
+    """Миниатюры хранятся в служебной папке пользователя, а не рядом с фотографиями."""
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache") / "SMAZ" / "previews"
+    return base / hashlib.sha256(str(Path(folder).resolve()).lower().encode()).hexdigest()[:16]
+
+
+def cleanup_previews(folder):
+    """Убирает старую подпапку из прошлых версий и миниатюры старше 30 дней."""
+    shutil.rmtree(folder / "_smaz_превью", ignore_errors=True)
+    base = preview_dir(folder).parent
+    if base.is_dir():
+        for old in base.iterdir():
+            if old != preview_dir(folder) and time.time() - old.stat().st_mtime > 30 * 86400:
+                shutil.rmtree(old, ignore_errors=True)
+
+
+def save_results(folder, frames, mode, russian):
+    path = preview_dir(folder) / "results.json"
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = []
+    rows = [dict(name=f["path"].name, target=f["target"], mode=mode, ru=russian)
+            for f in frames if "error" not in f]
+    names = {r["name"] for r in rows}
+    # кадры прошлых запусков, которые всё ещё лежат в папках отбора
+    rows += [r for r in old if r["name"] not in names and r["target"]
+             and (folder / r["target"] / r["name"]).is_file()]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+
+
 def save_preview(folder, path, rgb, faces):
     """Миниатюра кадра и крупное лицо для окна «Просмотр результатов»."""
-    directory = folder / "_smaz_превью"
-    directory.mkdir(exist_ok=True)
+    directory = preview_dir(folder)
+    directory.mkdir(parents=True, exist_ok=True)
     small = Image.fromarray(rgb)
     small.thumbnail((480, 480))
     small.save(directory / f"{path.name}.jpg", quality=80)
@@ -414,6 +446,7 @@ def main():
 
     workers = args.workers or max(1, min(6, (os.cpu_count() or 2) // 2))
     cv2.setNumThreads(1)  # параллелим по фотографиям, а не внутри одной
+    cleanup_previews(folder)
     detectors = queue.Queue()  # у каждого потока свой набор моделей
     for _ in range(workers):
         detectors.put(make_detector())
@@ -508,10 +541,8 @@ def main():
 
     number = lambda value: f"{value:.2f}".replace(".", ",")
     if frames:
-        results = [dict(name=f["path"].name, target=f["target"]) for f in frames if "error" not in f]
-        (folder / "_smaz_превью").mkdir(exist_ok=True)
-        (folder / "_smaz_превью" / "results.json").write_text(
-            json.dumps(results, ensure_ascii=False), encoding="utf-8")
+        save_results(folder, frames, "dry" if args.dry_run else "marks" if args.marks else
+                     "copy" if args.copy else "move", args.ru_labels)
     with open(folder / "sort_report.csv", "w", newline="", encoding="utf-8-sig") as out:
         report = csv.writer(out, delimiter=";")
         report.writerow(["файл", "серия", "похожесть", "лиц", "ширина лица",

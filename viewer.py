@@ -1,99 +1,175 @@
-"""Окно «Просмотр результатов»: миниатюры отбракованных кадров с причиной."""
+"""Окно «Просмотр результатов»: фильтр по критериям и перенос кадров туда и обратно."""
 import json
+from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QVBoxLayout)
 
+import raw_sorter
 from i18n import tr
 
-PREVIEW_DIR = "_smaz_превью"
 REASONS = {"_смаз": "Смаз от движения", "_расфокус": "Размытое лицо", "_экспозиция": "Экспозиция",
            "_отвернулся": "Поворот головы", "_закрытые_глаза": "Закрытые глаза",
            "_открытый_рот": "Открытый рот", "_обрезанное_лицо": "Обрезанное лицо",
            "_похожие": "Лишний в серии"}
 
 
+def place(folder, row, rejected):
+    """Ставит кадр на место: в папку отбора (rejected) или обратно. Ошибка: OSError."""
+    name, target, mode = row["name"], row["target"], row.get("mode", "move")
+    main, sorted_dir = folder / name, folder / target
+    if mode == "marks":
+        raw_sorter.write_marks(main, target if rejected else "", row.get("ru", False))
+        return
+    if rejected:
+        if not main.is_file():
+            raise OSError(tr("Файл не найден."))
+        raw_sorter.move_with_sidecars(main, sorted_dir, mode == "copy")
+        if not (sorted_dir / name).is_file():
+            raise OSError(tr("Файл не найден."))
+        return
+    if not (sorted_dir / name).is_file():
+        if main.is_file():
+            return  # уже на месте
+        raise OSError(tr("Файл не найден."))
+    stem = Path(name).stem
+    moved = []
+    for src in [p for p in sorted_dir.iterdir() if p.is_file() and p.stem == stem
+                and (p.name == name or p.suffix.lower() in (".xmp", ".jpg", ".jpeg"))]:
+        back = folder / src.name
+        if not back.exists():
+            src.rename(back)
+        elif back.stat().st_size == src.stat().st_size:
+            src.unlink()  # это копия, оригинал на месте
+        elif src.name == name:
+            raise OSError(tr("В общей папке уже есть другой файл с таким именем."))
+        else:
+            continue
+        moved.append(f"{target}/{src.name}")
+    journal = folder / "smaz_undo.json"
+    if journal.is_file():  # чтобы «Откат» не считал эти файлы перенесёнными
+        items = json.loads(journal.read_text(encoding="utf-8"))
+        items = [i for i in items if isinstance(i[2], dict) or i[1] not in moved]
+        journal.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    if not any(sorted_dir.iterdir()):
+        sorted_dir.rmdir()
+
+
 class Viewer(QDialog):
-    def __init__(self, parent, folder, restore):
+    def __init__(self, parent, folder):
         super().__init__(parent)
-        self.folder, self.restore = folder, restore
-        self.data = json.loads((folder / PREVIEW_DIR / "results.json").read_text(encoding="utf-8"))
+        self.folder, self.cache, self.filter = folder, raw_sorter.preview_dir(folder), ""
+        self.data = json.loads((self.cache / "results.json").read_text(encoding="utf-8"))
         self.setWindowTitle(tr("Просмотр результатов"))
         self.resize(1100, 720)
-        line = QHBoxLayout(self)
+        root = QVBoxLayout(self)
+        tags = QHBoxLayout()
+        root.addLayout(tags)
+        rejected = [r for r in self.data if r["target"]]
+        for key in ["", *[k for k in REASONS if any(r["target"] == k for r in rejected)]]:
+            count = sum(not key or r["target"] == key for r in rejected)
+            tag = self.button(f"{tr(REASONS[key]) if key else tr('Все')} ({count})",
+                              lambda _=False, k=key: self.apply_filter(k))
+            tag.setCheckable(True)
+            tag.setAutoExclusive(True)
+            tag.setChecked(not key)
+            tag.setStyleSheet("QPushButton{padding:6px 12px}"
+                              "QPushButton:checked{background:#3b72f6;color:white}")
+            tags.addWidget(tag)
+        tags.addStretch()
+        line = QHBoxLayout()
+        root.addLayout(line)
         self.list = QListWidget()
         self.list.setViewMode(QListWidget.IconMode)
         self.list.setIconSize(QSize(180, 180))
         self.list.setGridSize(QSize(200, 220))
         self.list.setResizeMode(QListWidget.Adjust)
         self.list.setMovement(QListWidget.Static)
-        for row in self.data:
-            if row["target"]:
-                item = QListWidgetItem(QIcon(self.picture(row, "")), self.caption(row))
-                item.setData(Qt.UserRole, row)
-                self.list.addItem(item)
+        for row in rejected:
+            item = QListWidgetItem(QIcon(self.picture(row, "")), self.caption(row))
+            item.setData(Qt.UserRole, row)
+            self.list.addItem(item)
         line.addWidget(self.list, 3)
         side = QVBoxLayout()
         line.addLayout(side, 2)
-        self.big, self.face, self.info = QLabel(), QLabel(), QLabel()
-        for widget in (self.big, self.face, self.info):
+        self.big, self.face, self.info, self.error = QLabel(), QLabel(), QLabel(), QLabel()
+        for widget in (self.big, self.face, self.info, self.error):
             widget.setAlignment(Qt.AlignCenter)
             widget.setWordWrap(True)
             side.addWidget(widget)
+        self.error.setStyleSheet("color:#ef4444")
         side.addStretch()
-        back = QPushButton(tr("Вернуть кадр (Пробел)"))
-        keep = QPushButton(tr("Согласен, дальше (Enter)"))
-        for button, keys, action in ((back, "Space", self.give_back), (keep, "Return", self.next)):
-            button.setAutoDefault(False)
-            button.setFocusPolicy(Qt.NoFocus)
-            button.clicked.connect(action)
-            QShortcut(QKeySequence(keys), self, action)
-            side.addWidget(button)
-        self.list.currentItemChanged.connect(self.show_item)
-        if self.list.count():
-            self.list.setCurrentRow(0)
-        else:
-            self.info.setText(tr("Отбракованных кадров нет."))
+        self.swap = self.button("", self.toggle)
+        keep = self.button(tr("Дальше (Enter)"), self.next)
+        side.addWidget(self.swap)
+        side.addWidget(keep)
+        QShortcut(QKeySequence("Space"), self, self.toggle)
+        QShortcut(QKeySequence("Return"), self, self.next)
+        self.list.currentRowChanged.connect(self.show_item)
+        self.apply_filter("")
+
+    def button(self, text, action):
+        button = QPushButton(text)
+        button.setAutoDefault(False)
+        button.setFocusPolicy(Qt.NoFocus)
+        button.clicked.connect(action)
+        return button
+
+    def apply_filter(self, key):
+        visible = []
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            item.setHidden(bool(key) and item.data(Qt.UserRole)["target"] != key)
+            if not item.isHidden():
+                visible.append(i)
+        self.list.setCurrentRow(visible[0] if visible else -1)
+        self.show_item()
 
     def picture(self, row, suffix):
-        return QPixmap(str(self.folder / PREVIEW_DIR / f"{row['name']}{suffix}.jpg"))
+        return QPixmap(str(self.cache / f"{row['name']}{suffix}.jpg"))
 
     def caption(self, row):
         state = tr("возвращён") if row.get("returned") else tr(REASONS.get(row["target"], row["target"]))
         return f"{row['name']}\n{state}"
 
-    def show_item(self, item, _=None):
+    def show_item(self, _=None):
+        item = self.list.currentItem()
+        self.error.setText("")
+        self.swap.setEnabled(bool(item))
         if not item:
+            self.info.setText(tr("Отбракованных кадров нет."))
             return
         row = item.data(Qt.UserRole)
-        self.big.setPixmap(self.picture(row, "").scaled(400, 340, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.big.setPixmap(self.picture(row, "").scaled(400, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         self.face.setPixmap(self.picture(row, "_face"))
         self.info.setText(self.caption(row))
+        self.swap.setText(tr("Убрать в отбор (Пробел)") if row.get("returned") else tr("Вернуть кадр (Пробел)"))
+        if row.get("mode") == "dry":
+            self.swap.setEnabled(False)
+            self.error.setText(tr("Это был только отчёт: файлы не раскладывались."))
 
     def next(self):
-        self.list.setCurrentRow(min(self.list.currentRow() + 1, self.list.count() - 1))
+        for i in range(self.list.currentRow() + 1, self.list.count()):
+            if not self.list.item(i).isHidden():
+                self.list.setCurrentRow(i)
+                return
 
-    def give_back(self):
+    def toggle(self):
         item = self.list.currentItem()
-        if not item:
+        if not item or not self.swap.isEnabled():
             return
         row = item.data(Qt.UserRole)
-        if row.get("returned"):
-            return self.next()
+        returned = bool(row.get("returned"))
         try:
-            done = self.restore(self.folder, row["name"])
+            place(self.folder, row, rejected=returned)
         except (OSError, ValueError) as e:
-            self.info.setText(str(e))
+            self.error.setText(str(e))
             return
-        if not done:
-            self.info.setText(tr("Для этого кадра откатывать нечего."))
-            return
-        row["returned"] = True
+        row["returned"] = not returned
         item.setData(Qt.UserRole, row)
         item.setText(self.caption(row))
         self.data = [row if r["name"] == row["name"] else r for r in self.data]
-        (self.folder / PREVIEW_DIR / "results.json").write_text(
-            json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
-        self.next()
+        (self.cache / "results.json").write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
+        self.show_item()  # остаёмся на кадре: сразу видно результат

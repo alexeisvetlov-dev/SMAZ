@@ -142,6 +142,15 @@ T.update({
 })
 
 
+T.update({
+ "Все": ("Усе", "All"), "Дальше (Enter)": ("Далей (Enter)", "Next (Enter)"),
+ "Убрать в отбор (Пробел)": ("Вярнуць у адбор (Прабел)", "Reject again (Space)"),
+ "Файл не найден.": ("Файл не знойдзены.", "File not found."),
+ "В общей папке уже есть другой файл с таким именем.": ("У агульнай папцы ўжо ёсць іншы файл з такой назвай.", "A different file with this name is already in the main folder."),
+ "Это был только отчёт: файлы не раскладывались.": ("Гэта была толькі справаздача: файлы не раскладваліся.", "Report only: no files were moved."),
+})
+
+
 def tr(text):
     if LANG == "ru" or text not in T:
         return text

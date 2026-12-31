@@ -651,12 +651,13 @@ class Window(QScrollArea):
 
     def show_results(self):
         folder = Path(self.folder.text().strip())
-        if not self.folder.text().strip() or not (folder / "_smaz_превью" / "results.json").is_file():
+        from raw_sorter import preview_dir
+        if not self.folder.text().strip() or not (preview_dir(folder) / "results.json").is_file():
             QMessageBox.information(self, "SMAZ", tr("Сначала отсортируйте эту папку."))
             return
         from viewer import Viewer
         try:
-            Viewer(self, folder, restore_one).exec()
+            Viewer(self, folder).exec()
         except (OSError, ValueError) as e:
             QMessageBox.warning(self, "SMAZ", str(e))
 
