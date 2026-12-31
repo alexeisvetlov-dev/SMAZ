@@ -9,6 +9,11 @@ import argparse
 import csv
 import hashlib
 import io
+import os
+import queue
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import re
 import json
 import shutil
@@ -47,7 +52,7 @@ def embedded_jpeg(path):
     best, best_size, pos = None, 0, data.find(b"\xff\xd8\xff")
     while pos != -1:
         try:
-            with Image.open(io.BytesIO(data[pos:pos + 40_000_000])) as img:
+            with Image.open(io.BytesIO(data[pos:pos + 262_144])) as img:
                 if img.width * img.height > best_size:
                     best, best_size = pos, img.width * img.height
         except Exception:
@@ -239,6 +244,7 @@ def analyze(rgb, detector, blink_limit):
         gaze, smile = look_and_smile(states, max(getattr(b, "turn", 0.0) for b in in_focus))
         extra = dict(gaze=gaze, smile=smile, turn=max(getattr(b, "turn", 0.0) for b in in_focus), exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
                      cropped=any(is_cropped(b, w, h) for b in in_focus))
+        extra["faces"] = faces  # чтобы не искать лица второй раз
         return closed, float(sharp), len(faces), int(biggest), len(states), extra
 
     # без лиц: оцениваем самые резкие участки кадра
@@ -389,6 +395,7 @@ def main():
     ap.add_argument("--motion", type=float, default=0.35, help="порог смаза, 0 = выкл.")
     ap.add_argument("--marks", action="store_true", help="оценки и метки в XMP вместо переноса")
     ap.add_argument("--ru-labels", action="store_true", help="русские названия цветных меток")
+    ap.add_argument("--workers", type=int, default=0, help="сколько фото сразу, 0 = авто")
     ap.add_argument("--no-smile", action="store_true", help="лучший в серии только по резкости")
     ap.add_argument("--turn", type=float, default=0.7, help="порог поворота головы, 0 = выкл.")
     ap.add_argument("--no-blur", action="store_true", help="не отбирать размытые")
@@ -405,44 +412,82 @@ def main():
     if not files:
         sys.exit("Фотографии (RAW или JPEG) не найдены.")
 
-    detector = make_detector()
-    frames, previous, series = [], None, 0
-    for i, path in enumerate(files, 1):
-        if PAUSE.is_set() and not STOP.is_set():
-            print(f"Пауза: проверено {i - 1} из {len(files)}.")
-            while PAUSE.is_set() and not STOP.is_set():
-                STOP.wait(0.3)  # ждём, не нагружая процессор
-        if STOP.is_set():
-            print(f"Остановлено: проверено {i - 1} из {len(files)}. Раскладываю проверенное...")
-            break
+    workers = args.workers or max(1, min(6, (os.cpu_count() or 2) // 2))
+    cv2.setNumThreads(1)  # параллелим по фотографиям, а не внутри одной
+    detectors = queue.Queue()  # у каждого потока свой набор моделей
+    for _ in range(workers):
+        detectors.put(make_detector())
+    print(f"Одновременно обрабатывается фото: {workers}")
+
+    def process(path):
+        detector = detectors.get()
         try:
+            start = time.perf_counter()
             rgb = load_image(path)
+            read = time.perf_counter()
             current = signature(rgb)
-            alike = float(np.mean(previous * current)) if previous is not None else 0.0
-            previous = current
-            if not (args.similar and alike >= args.similar):
-                series += 1
             closed, sharp, count, width, checked, extra = analyze(rgb, detector, args.blink)
-            blurred = not args.no_blur and sharp < (args.face_sharp if count else args.scene_sharp)
-            # размытое лицо важнее: по нему глаза определяются ненадёжно
-            # смаз ищем только среди мягких кадров, иначе мешают полосы на фоне и одежде
-            moved = bool(args.motion and count and extra["motion"] > args.motion
-                         and sharp < args.face_sharp * 3)
-            target = (MOTION_DIR if moved else
-                      BLUR_DIR if blurred else
-                      EXPOSURE_DIR if args.exposure and extra["exposure"] > args.exposure else
-                      TURN_DIR if args.turn and extra["turn"] > args.turn else
-                      CLOSED_DIR if closed else
-                      MOUTH_DIR if args.mouth and extra["mouth"] > args.mouth else
-                      CROP_DIR if extra["cropped"] and not args.no_crop else "")
-            save_preview(folder, path, rgb, find_faces(rgb, detector[0]) if count else [])
-            frames.append(dict(path=path, series=series, alike=alike, count=count, width=width,
-                               checked=checked, closed=closed, sharp=sharp, target=target, **extra))
-            print(f"[{i}/{len(files)}] {path.name}: серия {series}, лиц {count}, резкость {sharp:.0f}")
-        except Exception as e:
-            previous = None
-            frames.append(dict(path=path, error=str(e)))
-            print(f"[{i}/{len(files)}] {path.name}: ошибка: {e}")
+            save_preview(folder, path, rgb, extra.pop("faces", []))
+            values = dict(closed=closed, sharp=sharp, count=count, width=width, checked=checked, **extra)
+            return current, values, read - start, time.perf_counter() - read
+        finally:
+            detectors.put(detector)
+
+    frames, previous, series = [], None, 0
+    waiting, todo, paused = deque(), iter(files), False
+    spent_read = spent_analyze = 0.0
+    started = time.perf_counter()
+    with ThreadPoolExecutor(workers) as pool:
+        while True:
+            while len(waiting) < workers and not PAUSE.is_set() and not STOP.is_set():
+                path = next(todo, None)
+                if path is None:
+                    break
+                waiting.append((path, pool.submit(process, path)))
+            if not waiting:
+                if PAUSE.is_set() and not STOP.is_set() and len(frames) < len(files):
+                    if not paused:
+                        print(f"Пауза: проверено {len(frames)} из {len(files)}.")
+                        paused = True
+                    STOP.wait(0.3)  # ждём, не нагружая процессор
+                    continue
+                break
+            paused = False
+            path, future = waiting.popleft()  # по порядку: важно для серий
+            i = len(frames) + 1
+            try:
+                current, f, read, analysis = future.result()
+                spent_read += read
+                spent_analyze += analysis
+                alike = float(np.mean(previous * current)) if previous is not None else 0.0
+                previous = current
+                if not (args.similar and alike >= args.similar):
+                    series += 1
+                count, sharp = f["count"], f["sharp"]
+                blurred = not args.no_blur and sharp < (args.face_sharp if count else args.scene_sharp)
+                # смаз ищем только среди мягких кадров, иначе мешают полосы на фоне и одежде
+                moved = bool(args.motion and count and f["motion"] > args.motion
+                             and sharp < args.face_sharp * 3)
+                # размытое лицо важнее глаз: по нему они определяются ненадёжно
+                target = (MOTION_DIR if moved else
+                          BLUR_DIR if blurred else
+                          EXPOSURE_DIR if args.exposure and f["exposure"] > args.exposure else
+                          TURN_DIR if args.turn and f["turn"] > args.turn else
+                          CLOSED_DIR if f["closed"] else
+                          MOUTH_DIR if args.mouth and f["mouth"] > args.mouth else
+                          CROP_DIR if f["cropped"] and not args.no_crop else "")
+                frames.append(dict(path=path, series=series, alike=alike, target=target, **f))
+                print(f"[{i}/{len(files)}] {path.name}: серия {series}, лиц {count}, резкость {sharp:.0f}")
+            except Exception as e:
+                previous = None
+                frames.append(dict(path=path, error=str(e)))
+                print(f"[{i}/{len(files)}] {path.name}: ошибка: {e}")
+    if STOP.is_set() and len(frames) < len(files):
+        print(f"Остановлено: проверено {len(frames)} из {len(files)}. Раскладываю проверенное...")
+    good = sum("error" not in f for f in frames)
+    if good:
+        print(f"Анализ занял {time.perf_counter() - started:.0f} с. В среднем на фото: "
+              f"чтение {spent_read / good:.2f} с, анализ {spent_analyze / good:.2f} с.")
 
     # в каждой серии из хороших кадров остаётся один лучший
     if args.similar:

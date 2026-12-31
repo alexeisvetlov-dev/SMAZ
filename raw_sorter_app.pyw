@@ -40,6 +40,8 @@ QPushButton#go { color: white; border: none; padding: 13px 44px;
   background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #3b72f6, stop:1 #7b45f0); }
 QPushButton#undo { background: #dc2626; color: white; border: none; font-size: 18px; font-weight: 800; padding: 16px; }
 QPushButton#undo:pressed, QPushButton#undo[busy="true"] { background: #2f343b; }
+QLabel#timer { background: white; color: #111a3a; border-radius: 6px; padding: 1px 8px; font-weight: 700; }
+QLabel#timer:empty { background: transparent; }
 QLabel#help { background: #3b72f6; color: white; border-radius: 11px; font-weight: 800; }
 QToolTip { background: #f9fbff; color: #111a3a; border: 1px solid #cfdaf0; padding: 6px; }
 QPushButton:disabled, QPushButton#undo:disabled { color: #9aa3b8; border: 1px solid #c3ccdd; background: #eef1f7; }
@@ -461,9 +463,13 @@ class Window(QScrollArea):
         self.bar = QProgressBar()
         self.bar.setFormat("%v / %m")
         self.bar.setValue(0)
-        self.left = label("")
+        self.left = label("", "timer")  # таймер внутри полосы, справа
+        inside = QHBoxLayout(self.bar)
+        inside.setContentsMargins(0, 0, 6, 0)
+        inside.addStretch()
+        inside.addWidget(self.left)
+        self.bar.setMinimumHeight(30)
         actions.addWidget(self.bar)
-        actions.addWidget(self.left)
         self.view = QPushButton("🖼 Просмотр результатов")
         self.view.clicked.connect(self.show_results)
         actions.addWidget(self.view)
@@ -739,7 +745,9 @@ class Window(QScrollArea):
         self.bar.setValue(done)
         if done > self.first:
             seconds = int(self.spent / (done - self.first) * (total - done))
-            self.left.setText(f"{tr('Осталось примерно')} {seconds // 60}:{seconds % 60:02d}")
+            hours, rest = divmod(seconds, 3600)
+            clock = f"{rest // 60}:{rest % 60:02d}"
+            self.left.setText(f"{hours}:{clock:0>5}" if hours else clock)
 
     def add_log(self, text):
         self.show_progress(text)
