@@ -33,7 +33,7 @@ subprocess.run([exe, str(python / "get-pip.py"), "--no-warn-script-location"], c
 subprocess.run([exe, "-m", "pip", "install", "--no-warn-script-location", "rawpy", "mediapipe",
                 "opencv-contrib-python", "pillow", "numpy", "PySide6-Essentials"], check=True)
 
-for name in ("raw_sorter.py", "raw_sorter_app.pyw", "updater.py", "i18n.py", "smaz.ico", "version.json"):
+for name in ("raw_sorter.py", "raw_sorter_app.pyw", "updater.py", "i18n.py", "smaz.ico", "viewer.py", "version.json"):
     shutil.copy2(root / name, dist / name)
 
 (dist / "face_landmarker.task").write_bytes(get(

@@ -111,12 +111,15 @@ def write_json(path, data):
         pass
 
 
-def undo_sort(folder):
-    """Откатывает переносы из журнала. Возвращает (откатано, пропущено)."""
+def undo_sort(folder, only=None):
+    """Откатывает переносы из журнала (only: один кадр). Возвращает (откатано, пропущено)."""
     journal = folder / "smaz_undo.json"
     done, left = 0, []
     for name, where, copied in reversed(json.loads(journal.read_text(encoding="utf-8"))):
         source, target = folder / name, folder / where
+        if only and Path(name).stem != Path(only).stem:
+            left.append([name, where, copied])
+            continue
         try:
             if isinstance(copied, dict):  # метки Lightroom: возвращаем прежние
                 if target.is_file():
@@ -146,6 +149,11 @@ def undo_sort(folder):
     else:
         journal.unlink()
     return done, len(left)
+
+
+def restore_one(folder, name):
+    """Возвращает один кадр; True, если что-то изменилось."""
+    return (folder / "smaz_undo.json").is_file() and undo_sort(folder, name)[0] > 0
 
 
 def card(parent_layout):
@@ -406,6 +414,7 @@ class Window(QScrollArea):
         box.addWidget(label("Смаз и повторы в сериях. Значения применяются при запуске."))
         for key in ("motion", "focus-ratio", "similar"):
             box.addWidget(self.slider_row(*specs[key]))
+        self.smile = self.check(box, "Лучший кадр серии: улыбка и взгляд в камеру", "Иначе выбирается самый резкий.", True)
 
         box = card(root)
         box.addWidget(label("Лицо и мимика", "h2"))
@@ -455,6 +464,9 @@ class Window(QScrollArea):
         self.left = label("")
         actions.addWidget(self.bar)
         actions.addWidget(self.left)
+        self.view = QPushButton("🖼 Просмотр результатов")
+        self.view.clicked.connect(self.show_results)
+        actions.addWidget(self.view)
         self.undo = QPushButton("↶ ОТКАТ")
         self.undo.setObjectName("undo")
         self.undo.clicked.connect(self.rollback)
@@ -548,6 +560,17 @@ class Window(QScrollArea):
         box.addWidget(note)
         return item
 
+    def show_results(self):
+        folder = Path(self.folder.text().strip())
+        if not self.folder.text().strip() or not (folder / "_smaz_превью" / "results.json").is_file():
+            QMessageBox.information(self, "SMAZ", tr("Сначала отсортируйте эту папку."))
+            return
+        from viewer import Viewer
+        try:
+            Viewer(self, folder, restore_one).exec()
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "SMAZ", str(e))
+
     def mode_changed(self, index):
         self.copy.setEnabled(index == 0)
         self.ru_labels.setEnabled(index == 1)
@@ -556,7 +579,7 @@ class Window(QScrollArea):
     def state(self):
         return {"sliders": {k: s.value() for k, s in self.sliders.items()},
                 "on": {k: t.isChecked() for k, t in self.toggles.items()},
-                "mode": self.mode.currentIndex(), "ru_labels": self.ru_labels.isChecked(),
+                "mode": self.mode.currentIndex(), "ru_labels": self.ru_labels.isChecked(), "smile": self.smile.isChecked(),
                 "crop": self.crop.isChecked(), "copy": self.copy.isChecked(),
                 "dry": self.dry.isChecked(), "folder": self.folder.text()}
 
@@ -568,6 +591,7 @@ class Window(QScrollArea):
             toggle.setChecked(state.get("on", {}).get(key, True))
         self.mode.setCurrentIndex(state.get("mode", 0))
         self.ru_labels.setChecked(state.get("ru_labels", False))
+        self.smile.setChecked(state.get("smile", True))
         for key in ("crop", "copy", "dry"):
             if key in state:
                 getattr(self, key).setChecked(state[key])
@@ -656,13 +680,14 @@ class Window(QScrollArea):
                     value = 1.01 if key == "blink" else 0
             args += [f"--{key}", str(value)]
         for on, flag in ((self.mode.currentIndex() == 1, "--marks"), (self.ru_labels.isChecked(), "--ru-labels"),
-                         (not self.crop.isChecked(), "--no-crop"),
+                         (not self.crop.isChecked(), "--no-crop"), (not self.smile.isChecked(), "--no-smile"),
                          (self.copy.isChecked(), "--copy"), (self.dry.isChecked(), "--dry-run")):
             if on:
                 args.append(flag)
         self.running = True
         self.remember_state()
         self.undo.setEnabled(False)
+        self.view.setEnabled(False)
         self.bar.setRange(0, 1)
         self.bar.setValue(0)
         self.left.setText("")
@@ -741,6 +766,7 @@ class Window(QScrollArea):
     def finished(self, text):
         self.running = False
         self.undo.setEnabled(True)
+        self.view.setEnabled(True)
         self.left.setText("")
         self.pause.setEnabled(False)
         put(self.pause, "❚❚ Пауза")

@@ -236,7 +236,8 @@ def analyze(rgb, detector, blink_limit):
                      if (s["mouthSmileLeft"] + s["mouthSmileRight"]) / 2 < 0.4), default=0.0)
         best_box = max(measured, key=lambda m: m[0])[1]
         x, y, bw, bh = (max(int(v), 0) for v in best_box)
-        extra = dict(turn=max(getattr(b, "turn", 0.0) for b in in_focus), exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
+        gaze, smile = look_and_smile(states, max(getattr(b, "turn", 0.0) for b in in_focus))
+        extra = dict(gaze=gaze, smile=smile, turn=max(getattr(b, "turn", 0.0) for b in in_focus), exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
                      cropped=any(is_cropped(b, w, h) for b in in_focus))
         return closed, float(sharp), len(faces), int(biggest), len(states), extra
 
@@ -244,7 +245,33 @@ def analyze(rgb, detector, blink_limit):
     small = cv2.resize(gray, (1600, max(int(1600 * h / w), 8)), interpolation=cv2.INTER_AREA)
     tiles = [laplacian(t) for row in np.array_split(small, 8)
              for t in np.array_split(row, 8, axis=1)]
-    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(turn=0.0, exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
+    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(gaze=0.0, smile=0.0, turn=0.0, exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
+
+
+def look_and_smile(states, turn):
+    """Средние по лицам: взгляд в камеру 0..1 и улыбка 0..1."""
+    if not states:
+        return 0.0, 0.0
+    pairs = (("eyeLookOutLeft", "eyeLookInRight"), ("eyeLookInLeft", "eyeLookOutRight"),
+             ("eyeLookUpLeft", "eyeLookUpRight"), ("eyeLookDownLeft", "eyeLookDownRight"))
+    gaze = np.mean([1 - max((s.get(a, 0) + s.get(b, 0)) / 2 for a, b in pairs) for s in states])
+    smile = np.mean([(s.get("mouthSmileLeft", 0) + s.get("mouthSmileRight", 0)) / 2 for s in states])
+    return float(gaze * (1 - min(turn, 1.0))), float(smile)
+
+
+def save_preview(folder, path, rgb, faces):
+    """Миниатюра кадра и крупное лицо для окна «Просмотр результатов»."""
+    directory = folder / "_smaz_превью"
+    directory.mkdir(exist_ok=True)
+    small = Image.fromarray(rgb)
+    small.thumbnail((480, 480))
+    small.save(directory / f"{path.name}.jpg", quality=80)
+    (directory / f"{path.name}_face.jpg").unlink(missing_ok=True)
+    if faces:
+        x, y, w, h = max(faces, key=lambda f: f[2])
+        face = Image.fromarray(rgb[max(int(y), 0):int(y + h), max(int(x), 0):int(x + w)])
+        face.thumbnail((220, 220))
+        face.save(directory / f"{path.name}_face.jpg", quality=85)
 
 
 def signature(rgb):
@@ -362,6 +389,7 @@ def main():
     ap.add_argument("--motion", type=float, default=0.35, help="порог смаза, 0 = выкл.")
     ap.add_argument("--marks", action="store_true", help="оценки и метки в XMP вместо переноса")
     ap.add_argument("--ru-labels", action="store_true", help="русские названия цветных меток")
+    ap.add_argument("--no-smile", action="store_true", help="лучший в серии только по резкости")
     ap.add_argument("--turn", type=float, default=0.7, help="порог поворота головы, 0 = выкл.")
     ap.add_argument("--no-blur", action="store_true", help="не отбирать размытые")
     ap.add_argument("--exposure", type=float, default=0.5, help="порог экспозиции, 0 = выкл.")
@@ -407,6 +435,7 @@ def main():
                       CLOSED_DIR if closed else
                       MOUTH_DIR if args.mouth and extra["mouth"] > args.mouth else
                       CROP_DIR if extra["cropped"] and not args.no_crop else "")
+            save_preview(folder, path, rgb, find_faces(rgb, detector[0]) if count else [])
             frames.append(dict(path=path, series=series, alike=alike, count=count, width=width,
                                checked=checked, closed=closed, sharp=sharp, target=target, **extra))
             print(f"[{i}/{len(files)}] {path.name}: серия {series}, лиц {count}, резкость {sharp:.0f}")
@@ -422,20 +451,30 @@ def main():
             if f.get("target") == "":
                 groups.setdefault(f["series"], []).append(f)
         for group in groups.values():
-            best = max(group, key=lambda f: (f["checked"], f["sharp"]))
+            top = max(f["sharp"] for f in group) or 1
+            if args.no_smile:
+                score = lambda f: (f["checked"], f["sharp"])
+            else:  # взгляд важнее улыбки, резкость тоже учитывается
+                score = lambda f: (f["checked"], 0.5 * f["gaze"] + 0.3 * f["smile"] + 0.4 * f["sharp"] / top)
+            best = max(group, key=score)
             for f in group:
                 if f is not best:
                     f["target"] = SIMILAR_DIR
 
     number = lambda value: f"{value:.2f}".replace(".", ",")
+    if frames:
+        results = [dict(name=f["path"].name, target=f["target"]) for f in frames if "error" not in f]
+        (folder / "_smaz_превью").mkdir(exist_ok=True)
+        (folder / "_smaz_превью" / "results.json").write_text(
+            json.dumps(results, ensure_ascii=False), encoding="utf-8")
     with open(folder / "sort_report.csv", "w", newline="", encoding="utf-8-sig") as out:
         report = csv.writer(out, delimiter=";")
         report.writerow(["файл", "серия", "похожесть", "лиц", "ширина лица",
                          "глаза проверены", "глаза закрыты", "резкость", "рот", "смаз",
-                         "лицо обрезано", "экспозиция", "поворот", "решение"])
+                         "лицо обрезано", "экспозиция", "поворот", "взгляд", "улыбка", "решение"])
         for f in frames:
             if "error" in f:
-                report.writerow([f["path"].name, *[""] * 12, "ошибка: " + f["error"]])
+                report.writerow([f["path"].name, *[""] * 14, "ошибка: " + f["error"]])
                 continue
             if args.marks and not args.dry_run:
                 if f["path"].suffix.lower() in JPEG_EXT:
@@ -449,7 +488,7 @@ def main():
                 move_with_sidecars(f["path"], folder / f["target"], args.copy)
             report.writerow([f["path"].name, f["series"], number(f["alike"]), f["count"],
                              f["width"], f["checked"], f["closed"], number(f["sharp"]),
-                             number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]), number(f["turn"]),
+                             number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]), number(f["turn"]), number(f["gaze"]), number(f["smile"]),
                              f["target"] or "оставлено"])
 
 

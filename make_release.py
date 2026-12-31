@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 folder = Path(__file__).resolve().parent
-files = ["raw_sorter.py", "raw_sorter_app.pyw", "updater.py", "i18n.py", "smaz.ico"]
+files = ["raw_sorter.py", "raw_sorter_app.pyw", "updater.py", "i18n.py", "smaz.ico", "viewer.py"]
 if len(sys.argv) != 2 or not all(p.isdigit() for p in sys.argv[1].split(".")):
     sys.exit("Укажите номер версии, например: python make_release.py 1.1")
 info = {"version": sys.argv[1],
