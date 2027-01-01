@@ -18,6 +18,8 @@ from PySide6.QtGui import QPixmap, QFontMetricsF, QLinearGradient, QIcon, QActio
 from PySide6.QtWidgets import (QStyle, QToolTip, QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem, QTextBrowser
 import i18n
 
 
@@ -252,6 +254,8 @@ class Help(QLabel):
     mousePressEvent = enterEvent
 
 
+CAPTURE_HINT = ("Метки записываются в XMP-файлы рядом с RAW. В Capture One: Изображение → Загрузить метаданные\n"
+                "(или Настройки → Изображение → «Автосинхронизация XMP»: Загрузка или Полная).")
 LABEL_HINT = ("Включите, если Lightroom на русском и цветные метки в нём белые.\n"
               "Названия меток должны совпадать с набором меток в Lightroom.")
 
@@ -632,7 +636,8 @@ class Window(QScrollArea):
         line = QHBoxLayout()
         box.addLayout(line)
         self.mode = NoWheelCombo()
-        self.mode.addItems(["Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)"])
+        self.mode.addItems(["Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)",
+                            "Оценки и метки для Capture One (файлы на месте)"])
         self.ru_labels = Switch("Русские названия меток")
         line.addWidget(self.mode, 1)
         line.addWidget(self.ru_labels)
@@ -654,9 +659,11 @@ class Window(QScrollArea):
         self.go.clicked.connect(self.start)
         self.pause = QPushButton("❚❚ Пауза")
         self.pause.setEnabled(False)
+        self.pause.setVisible(False)  # появляется после старта
         self.pause.clicked.connect(self.toggle_pause)
         self.stop = QPushButton("■ Остановить")
         self.stop.setEnabled(False)
+        self.stop.setVisible(False)
         self.stop.clicked.connect(self.request_stop)
         line.addWidget(self.go)
         line.addStretch()
@@ -832,7 +839,8 @@ class Window(QScrollArea):
         self.copy.setEnabled(index == 0)
         self.ru_labels.setVisible(index == 1)
         self.ru_labels.setToolTip(tr(LABEL_HINT))
-        self.help.setVisible(index == 1)
+        self.help.setVisible(index in (1, 2))
+        self.mode.setToolTip(tr(CAPTURE_HINT) if index == 2 else "")
 
     def state(self):
         return {"sliders": {k: s.value() for k, s in self.sliders.items()},
@@ -941,7 +949,7 @@ class Window(QScrollArea):
                 else:
                     value = 1.01 if key == "blink" else 0
             args += [f"--{key}", str(value)]
-        for on, flag in ((self.mode.currentIndex() == 1, "--marks"), (self.ru_labels.isChecked(), "--ru-labels"),
+        for on, flag in ((self.mode.currentIndex() in (1, 2), "--marks"), (self.ru_labels.isChecked() and self.mode.currentIndex() == 1, "--ru-labels"),
                          (not (self.crop.isChecked() and self.blocks["face"][0].isChecked()), "--no-crop"), (not self.smile.isChecked(), "--no-smile"),
                          (self.nopeople.isChecked() and self.blocks["sharp"][0].isChecked(), "--no-people"),
                          (self.copy.isChecked(), "--copy"), (self.dry.isChecked(), "--dry-run")):
@@ -959,8 +967,10 @@ class Window(QScrollArea):
         self.pause_event.clear()
         put(self.pause, "❚❚ Пауза")
         self.pause.setEnabled(True)
+        self.pause.setVisible(True)
         self.go.setEnabled(False)
         self.stop.setEnabled(True)
+        self.stop.setVisible(True)
         put(self.status, "● Идёт сортировка...")
         self.log.setPlainText("Загружаю библиотеки...\n")
         threading.Thread(target=self.work, args=(args, folder), daemon=True).start()
@@ -1037,6 +1047,8 @@ class Window(QScrollArea):
         put(self.pause, "❚❚ Пауза")
         self.go.setEnabled(True)
         self.stop.setEnabled(False)
+        self.pause.setVisible(False)
+        self.stop.setVisible(False)
         put(self.status, "● Готово к запуску")
         QMessageBox.information(self, tr("Готово"), text)
 
@@ -1058,6 +1070,85 @@ def show_version_in_windows(version):
             winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, version)
     except OSError:
         pass  # программа запущена не из установленной копии
+
+
+class ReleaseNotes(QDialog):
+    """Окно «Примечания к выпуску»: версия, логотип, список версий и что в них изменилось."""
+    STYLE = (
+        "QDialog{background:#262626}"
+        "QLabel#title{color:white;font-size:24px;font-weight:700}"
+        "QLabel#sub{color:#e6e6e6;font-size:13px}"
+        "QListWidget{background:transparent;border:none;outline:none;color:white;font-size:14px;font-weight:700}"
+        "QListWidget::item{padding:10px 14px;border-radius:10px;margin:2px 0}"
+        "QListWidget::item:selected{background:#4a4a4a;border-left:4px solid #3b82f6;color:white}"
+        "QTextBrowser{background:#1c1c1c;border:none;border-radius:12px;padding:14px;color:white;font-size:14px}"
+        "QScrollBar:vertical{background:transparent;width:10px}"
+        "QScrollBar::handle:vertical{background:#555;border-radius:5px;min-height:30px}"
+        "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0}"
+        "QPushButton{background:#0a74ff;color:white;border:none;border-radius:10px;font-size:18px;"
+        "font-weight:700;padding:14px 44px}"
+        "QPushButton:hover{background:#2b86ff}")
+
+    def __init__(self, parent, version, changes):
+        super().__init__(parent)
+        self.changes = changes
+        self.setWindowTitle(tr("Примечания к выпуску"))
+        self.setStyleSheet(self.STYLE)
+        self.setModal(True)
+        self.resize(720, 560)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(28, 24, 28, 22)
+        title = QLabel(tr("Примечания к выпуску"))
+        title.setObjectName("title")
+        root.addWidget(title)
+        sub = QLabel(f"{tr('Установленная версия')}: {version}")
+        sub.setObjectName("sub")
+        root.addWidget(sub)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        side = QVBoxLayout()
+        logo = QLabel()
+        logo.setAlignment(Qt.AlignCenter)
+        icon = QIcon(str(Path(__file__).with_name("smaz.ico")))
+        if not icon.isNull():
+            logo.setPixmap(icon.pixmap(QSize(112, 112)))
+        side.addWidget(logo)
+        self.versions = QListWidget()
+        self.versions.setFixedWidth(200)
+        for number, _ in changes:
+            self.versions.addItem(QListWidgetItem(f"{tr('Версия')} {number}"))
+        side.addWidget(self.versions, 1)
+        body.addLayout(side)
+        self.text = QTextBrowser()
+        body.addWidget(self.text, 1)
+        root.addLayout(body, 1)
+        ok = QPushButton("OK")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(ok)
+        root.addLayout(row)
+        self.versions.currentRowChanged.connect(self.show_version)
+        start = next((i for i, (n, _) in enumerate(changes) if n == version), 0)
+        self.versions.setCurrentRow(start)
+
+    def show_version(self, row):
+        if row < 0:
+            return
+        notes = self.changes[row][1]
+        items = notes.get(i18n.LANG) or notes["ru"]
+        html = "".join(
+            f"<p style='margin:0 0 3px 0'><b>&bull;&nbsp;&nbsp;{title}</b></p>"
+            f"<p style='margin:0 0 16px 20px;color:#d8d8d8;line-height:140%'>{text}</p>"
+            for title, text in items)
+        self.text.setHtml(html)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent:  # по центру окна программы
+            self.move(parent.geometry().center() - self.rect().center())
 
 
 class Main(QMainWindow):
@@ -1098,6 +1189,7 @@ class Main(QMainWindow):
         menu.addSeparator()
         menu.addAction("О программе", lambda: self.info(
             "О программе", f"{NAME}\n{tr('Версия')} {updater.current_version()}\n\n" + tr("Сортирует фотографии по резкости, глазам, мимике и похожести.")))
+        menu.addAction("Что нового", lambda: self.show_release_notes(True))
         menu.addAction("Автор", self.author)
         self.new_version = QPushButton("Есть новая версия. Обновить")
         self.new_version.setStyleSheet("background:#2563eb;color:white;border:none;border-radius:6px;padding:3px 12px")
@@ -1160,7 +1252,8 @@ class Main(QMainWindow):
                 if original in i18n.T:
                     w.setProperty("ru", original)
                     w.setPlaceholderText(tr(original))
-        for i, text in enumerate(("Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)")):
+        for i, text in enumerate(("Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)",
+                                  "Оценки и метки для Capture One (файлы на месте)")):
             self.page.mode.setItemText(i, tr(text))
         self.page.ru_labels.setToolTip(tr(LABEL_HINT))
         self.page.undo.setToolTip(tr(UNDO_HINT))
@@ -1185,6 +1278,18 @@ class Main(QMainWindow):
         if box.clickedButton() is write:
             subject = bytes(QUrl.toPercentEncoding("SMAZ. Замечания по работе")).decode()
             QDesktopServices.openUrl(QUrl(f"mailto:{MAIL}?subject={subject}"))
+
+    def show_release_notes(self, manual=False):
+        """После обновления (и при первом запуске новой версии) показывает список изменений."""
+        try:
+            from changelog import CHANGES
+        except ImportError:
+            return
+        version = self.updater.current_version()
+        if not CHANGES or (not manual and read_json(SETTINGS).get("seen_version") == version):
+            return
+        ReleaseNotes(self, version, CHANGES).exec()
+        write_json(SETTINGS, {**read_json(SETTINGS), "seen_version": version})
 
     def update_program(self):
         if self.page.running:
@@ -1234,6 +1339,7 @@ def main():
         show_version_in_windows(window.updater.current_version())
     sys.stdout = sys.stderr = Writer(window.page.signals.log)
     window.show()
+    QTimer.singleShot(400, window.show_release_notes)  # окно уже на экране: диалог встаёт по центру
     sys.exit(app.exec())
 
 

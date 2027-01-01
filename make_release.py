@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 folder = Path(__file__).resolve().parent
-files = ["raw_sorter.py", "raw_sorter_app.pyw", "updater.py", "i18n.py", "smaz.ico", "viewer.py"]
+files = ["raw_sorter.py", "raw_sorter_app.pyw", "updater.py", "i18n.py", "smaz.ico", "viewer.py", "changelog.py"]
 parts = sys.argv[1].split(".") if len(sys.argv) == 2 else []
 if len(parts) != 3 or not all(p.isdigit() for p in parts):
     sys.exit("Укажите номер версии из трёх чисел, например: python make_release.py 4.9.1")

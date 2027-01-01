@@ -1,6 +1,13 @@
 """Переводы интерфейса: русский текст -> (белорусский, английский)."""
 LANG = "ru"
 T = {
+ "Оценки и метки для Capture One (файлы на месте)": ("Адзнакі і меткі для Capture One (файлы на месцы)", "Capture One ratings and labels (files stay)"),
+ "Примечания к выпуску": ("Нататкі да выпуску", "Release notes"),
+ "Установленная версия": ("Усталяваная версія", "Installed version"),
+ "Что нового": ("Што новага", "What's new"),
+ "Метки записываются в XMP-файлы рядом с RAW. В Capture One: Изображение → Загрузить метаданные\n(или Настройки → Изображение → «Автосинхронизация XMP»: Загрузка или Полная).": (
+  "Меткі запісваюцца ў XMP-файлы побач з RAW. У Capture One: Відарыс → Загрузіць метаданыя\n(або Налады → Відарыс → «Аўтасінхранізацыя XMP»: Загрузка або Поўная).",
+  "Labels are written to XMP files next to the RAW files. In Capture One: Image > Load Metadata\n(or Preferences > Image > Auto Sync Sidecar XMP: Load or Full Sync)."),
  "Папка с фото": ("Папка з фота", "Photo folder"),
  "Выберите папку с фотографиями для анализа и сортировки.": ("Выберыце папку з фотаздымкамі для аналізу і сартавання.", "Choose a folder with photos to analyse and sort."),
  "D:\\Фото\\Съёмка": ("D:\\Фота\\Здымка", "D:\\Photos\\Session"),
