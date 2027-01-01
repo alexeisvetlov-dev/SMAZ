@@ -2,11 +2,13 @@
 import hashlib
 import json
 import shutil
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 # ВПИШИТЕ СВОЙ АДРЕС ПАПКИ С ФАЙЛАМИ (только https, в конце /)
-UPDATE_URL = "https://raw.githubusercontent.com/alexeisvetlov-dev/smaz/main/"
+UPDATE_URL = "https://raw.githubusercontent.com/alexeisvetlov-dev/SMAZ/main/"
 FOLDER = Path(__file__).resolve().parent
 
 
@@ -20,8 +22,17 @@ def current_version():
 def fetch(name):
     if not UPDATE_URL.startswith("https://") or not UPDATE_URL.isascii():
         raise ValueError("В updater.py не указан адрес обновлений.")
-    with urllib.request.urlopen(UPDATE_URL + name, timeout=15) as response:
-        return response.read()
+    for attempt in range(3):  # медленная сеть: пробуем несколько раз
+        try:
+            with urllib.request.urlopen(UPDATE_URL + name, timeout=30) as response:
+                return response.read()
+        except urllib.error.HTTPError:
+            raise  # файла нет: повторять незачем
+        except OSError:
+            if attempt == 2:
+                raise ValueError("Сервер обновлений не отвечает. Проверьте интернет "
+                                 "и попробуйте позже.") from None
+            time.sleep(2)
 
 
 def number(version):
@@ -30,7 +41,13 @@ def number(version):
 
 def check():
     """Описание новой версии или None, если обновляться не нужно."""
-    info = json.loads(fetch("version.json").decode("utf-8-sig"))
+    data = fetch("version.json")
+    try:
+        info = json.loads(data.decode("utf-8-sig"))
+    except ValueError:
+        start = data[:150].decode("utf-8", "replace").strip() or "(пусто)"
+        raise ValueError(f"По адресу {UPDATE_URL}version.json лежит не version.json.\n\n"
+                         f"Пришло:\n{start}") from None
     return info if number(info["version"]) > number(current_version()) else None
 
 
