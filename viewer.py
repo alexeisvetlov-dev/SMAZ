@@ -15,7 +15,8 @@ REASONS = {"_смаз": "Смаз от движения", "_расфокус": "
            "_отвернулся": "Поворот головы", "_закрытые_глаза": "Закрытые глаза",
            "_открытый_рот": "Открытый рот", "_обрезанное_лицо": "Обрезанное лицо",
            "_похожие": "Лишний в серии",
-           "_без_людей": "Кадр без людей", "_баланс_белого": "Баланс белого"}
+           "_без_людей": "Кадр без людей", "_баланс_белого": "Баланс белого",
+           "_проверить": "Проверить вручную"}
 
 
 def place(folder, row, rejected):
@@ -142,7 +143,8 @@ class Viewer(QDialog):
 
     def caption(self, row):
         state = tr("возвращён") if row.get("returned") else tr(REASONS.get(row["target"], row["target"]))
-        return f"{row['name']}\n{state}"
+        note = row.get("note") if row.get("target") == "_проверить" and not row.get("returned") else ""
+        return f"{row['name']}\n{state}" + (f"\n{note}" if note else "")
 
     def show_item(self, _=None):
         item = self.list.currentItem()

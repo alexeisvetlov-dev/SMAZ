@@ -1,5 +1,7 @@
-﻿#include "version.iss"
+#include "version.iss"
 [Setup]
+; постоянный идентификатор: по нему новая версия ставится поверх старой. Не менять.
+AppId=SMAZ
 UninstallDisplayName=SMAZ
 SetupIconFile=smaz.ico
 UninstallDisplayIcon={app}\smaz.ico
@@ -15,6 +17,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputBaseFilename=SMAZSetup
 Compression=lzma2
 SolidCompression=yes
+; если программа открыта, установщик предложит её закрыть
+CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -27,5 +32,18 @@ Name: "{userdesktop}\SMAZ"; Filename: "{app}\python\pythonw.exe"; Parameters: ""
 Name: "{userprograms}\SMAZ"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\raw_sorter_app.pyw"""; WorkingDir: "{app}"; IconFilename: "{app}\smaz.ico"; AppUserModelID: "Svetlov.SMAZ"
 
 [Run]
-Filename: "{app}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Устанавливаю компоненты Windows..."; Flags: shellexec waituntilterminated
+; компоненты Windows ставим только если их ещё нет (иначе каждый раз запрос прав администратора)
+Filename: "{app}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Устанавливаю компоненты Windows..."; Flags: shellexec waituntilterminated; Check: NeedsVCRedist
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\raw_sorter_app.pyw"""; Description: "Запустить программу"; Flags: postinstall nowait skipifsilent
+
+[UninstallDelete]
+; настройки, резервные копии обновлений, журнал ошибок и кеш создаёт сама программа
+Type: filesandordirs; Name: "{app}"
+
+[Code]
+function NeedsVCRedist: Boolean;
+var
+  Installed: Cardinal;
+begin
+  Result := not (RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed) and (Installed = 1));
+end;

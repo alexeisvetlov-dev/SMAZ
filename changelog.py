@@ -21,6 +21,13 @@ CHANGES = [
              "«резкость глаз»."),
             ("Быстрее перенос файлов",
              "Поиск парных XMP и JPEG и запись журнала отката больше не замедляют работу на больших папках."),
+            ("Папка «Проверить»",
+             "Кадры, у которых показатель лишь чуть хуже порога, или лицо найдено только запасным способом, "
+             "теперь попадают в папку «_проверить», а не в брак. В отчёте и окне просмотра указана причина сомнения."),
+            ("Диагностика",
+             "После сортировки в журнале и в файле smaz_diagnostics.txt видно время по этапам, "
+             "какими способами найдены лица и сколько кадров проверено повторно. "
+             "Если модель не загрузилась, программа сообщает какая и ничего не трогает."),
             ("Удобнее прокрутка",
              "Колесо мыши больше не переключает режим сортировки и не двигает ползунки при прокрутке окна."),
             ("Окно «Что нового»",
@@ -42,6 +49,12 @@ CHANGES = [
              "The report has a new \"eye sharpness\" column."),
             ("Faster file moving",
              "Finding paired XMP and JPEG files and writing the undo journal no longer slow down large folders."),
+            ("\"Review\" folder",
+             "Photos where a value is only slightly past the threshold, or the face was found only by a fallback method, "
+             "now go to the \"_проверить\" folder instead of the reject folders. The reason is shown in the report and the viewer."),
+            ("Diagnostics",
+             "After sorting, the log and smaz_diagnostics.txt show time per stage, how faces were found "
+             "and how many photos were re-checked. If a model fails to load the program says which one and changes nothing."),
             ("Easier scrolling",
              "The mouse wheel no longer changes the sorting mode or moves sliders while you scroll the window."),
             ("What's new window",

@@ -39,6 +39,7 @@ STOP = threading.Event()  # окно включает его кнопкой «О
 EXPOSURE_DIR = "_экспозиция"
 TURN_DIR = "_отвернулся"
 MOTION_DIR, MOUTH_DIR, CROP_DIR = "_смаз", "_открытый_рот", "_обрезанное_лицо"
+CHECK_DIR = "_проверить"  # неоднозначные кадры: в брак не отправляются
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
              "face_landmarker/float16/1/face_landmarker.task")
 MODEL_PATH = Path(__file__).with_name("face_landmarker.task")
@@ -139,17 +140,27 @@ def download(url, path):
 
 
 def make_detector():
-    """Два шага: поиск лиц на всём кадре и разбор глаз на крупном вырезе."""
-    download(FINDER_URL, FINDER_PATH)
-    download(MODEL_URL, MODEL_PATH)
-    finder = cv2.FaceDetectorYN.create(str(FINDER_PATH), "", (320, 320), 0.7)
-    vision = mp.tasks.vision
-    options = vision.FaceLandmarkerOptions(
-        # буфер вместо пути: не ломается на русских именах папок в Windows
-        base_options=mp.tasks.BaseOptions(model_asset_buffer=MODEL_PATH.read_bytes()),
-        num_faces=1,
-        output_face_blendshapes=True)
-    return finder, vision.FaceLandmarker.create_from_options(options)
+    """Два шага: поиск лиц на всём кадре и разбор глаз на крупном вырезе.
+    Ошибка говорит, какая именно модель не загрузилась."""
+    try:
+        download(FINDER_URL, FINDER_PATH)
+        download(MODEL_URL, MODEL_PATH)
+    except Exception as e:
+        raise RuntimeError(f"не удалось скачать модель ({e})") from None
+    try:
+        finder = cv2.FaceDetectorYN.create(str(FINDER_PATH), "", (320, 320), 0.7)
+    except Exception as e:
+        raise RuntimeError(f"модель YuNet (поиск лиц) не запустилась ({e})") from None
+    try:
+        vision = mp.tasks.vision
+        options = vision.FaceLandmarkerOptions(
+            # буфер вместо пути: не ломается на русских именах папок в Windows
+            base_options=mp.tasks.BaseOptions(model_asset_buffer=MODEL_PATH.read_bytes()),
+            num_faces=1,
+            output_face_blendshapes=True)
+        return finder, vision.FaceLandmarker.create_from_options(options)
+    except Exception as e:
+        raise RuntimeError(f"модель MediaPipe FaceLandmarker (мимика) не запустилась ({e})") from None
 
 
 def laplacian(gray):
@@ -159,6 +170,7 @@ def laplacian(gray):
 class Face(list):
     """Рамка лица [x, y, ширина, высота] и поворот головы."""
     turn = 0.0
+    how = "основной проход"  # каким проходом найдено лицо (для отчёта)
 
 
 def make_face(found, scale):
@@ -185,7 +197,40 @@ def _box_only(found, scale=1.0, dx=0.0, dy=0.0):
     return face
 
 
-def find_faces(rgb, finder):
+def _tag(faces, how):
+    for face in faces:
+        face.how = how
+    return faces
+
+
+def _mediapipe_faces(rgb, landmarker):
+    """Последняя попытка: MediaPipe на всём кадре (прямо и на боку). Находит одно лицо."""
+    h, w = rgb.shape[:2]
+    scale = min(1.0, 1024 / max(h, w))
+    small = np.ascontiguousarray(cv2.resize(rgb, (max(int(w * scale), 8), max(int(h * scale), 8)),
+                                            interpolation=cv2.INTER_AREA))
+    sh, sw = small.shape[:2]
+    for turn in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+        image = small if turn is None else np.ascontiguousarray(cv2.rotate(small, turn))
+        result = landmarker.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=image))
+        if not result.face_landmarks:
+            continue
+        rh, rw = image.shape[:2]
+        points = [(p.x * rw, p.y * rh) for p in result.face_landmarks[0]]
+        if turn == cv2.ROTATE_90_CLOCKWISE:
+            points = [(y, sh - x) for x, y in points]
+        elif turn == cv2.ROTATE_90_COUNTERCLOCKWISE:
+            points = [(sw - y, x) for x, y in points]
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            continue
+        return [_tag([Face([x0 / scale, y0 / scale, (x1 - x0) / scale, (y1 - y0) / scale])],
+                     "MediaPipe" + ("" if turn is None else ", кадр на боку"))[0]]
+    return []
+
+
+def find_faces(rgb, finder, landmarker=None):
     """Рамки лиц (x, y, ширина, высота) в координатах полного кадра.
 
     Сначала обычный проход. Если лиц нет, запасные: мягкий порог, крупное лицо
@@ -198,13 +243,13 @@ def find_faces(rgb, finder):
     found = _detect(finder, small, 0.7)
     if found:
         finder.setScoreThreshold(0.7)
-        return [make_face(f, scale) for f in found]
+        return _tag([make_face(f, scale) for f in found], "основной проход")
 
     # 1) мягкий порог
     found = _detect(finder, small, 0.4)
     if found:
         finder.setScoreThreshold(0.7)
-        return [make_face(f, scale) for f in found]
+        return _tag([make_face(f, scale) for f in found], "мягкий порог")
 
     # 2) крупное лицо: уменьшаем кадр и добавляем поля
     s2 = 640 / max(h, w)
@@ -215,7 +260,7 @@ def find_faces(rgb, finder):
              if f[2] * f[3] > 0 and f[0] + f[2] / 2 > 0 and f[1] + f[3] / 2 > 0]
     if found:
         finder.setScoreThreshold(0.7)
-        return [_box_only(f, s2, pad, pad) for f in found]
+        return _tag([_box_only(f, s2, pad, pad) for f in found], "крупное лицо")
 
     # 3) кадр лежит на боку
     for code, back in ((cv2.ROTATE_90_CLOCKWISE, "cw"), (cv2.ROTATE_90_COUNTERCLOCKWISE, "ccw")):
@@ -231,8 +276,14 @@ def find_faces(rgb, finder):
                 else:
                     x, y = sw - ry - rh, rx
                 faces.append(Face([x / scale, y / scale, rh / scale, rw / scale]))
-            return faces
+            return _tag(faces, "кадр на боку")
     finder.setScoreThreshold(0.7)
+    # YuNet не нашёл ничего: проверяем вторым детектором, прежде чем признать кадр пустым
+    if landmarker is not None:
+        try:
+            return _mediapipe_faces(rgb, landmarker)
+        except Exception as e:
+            print(f"  MediaPipe не смог проверить кадр: {e}")
     return []
 
 
@@ -248,16 +299,20 @@ def face_state(rgb, box, landmarker):
     return {s.category_name: s.score for s in result.face_blendshapes[0]}
 
 
-def eyes_closed(s, limit):
-    """Глаза закрыты? Порог повышается там, где модель склонна ошибаться:
-    при широкой улыбке (щёки сужают глаза) и при взгляде вниз (веки опущены)."""
+def eye_margin(s, limit):
+    """Насколько оценка моргания выше порога (минус: глаза открыты). Порог повышается там,
+    где модель склонна ошибаться: при широкой улыбке и при взгляде вниз."""
     if limit > 1:
-        return False  # проверка выключена
+        return -1.0  # проверка выключена
     blink = min(s["eyeBlinkLeft"], s["eyeBlinkRight"])
     smile = (s.get("mouthSmileLeft", 0) + s.get("mouthSmileRight", 0)) / 2
     down = (s.get("eyeLookDownLeft", 0) + s.get("eyeLookDownRight", 0)) / 2
     bonus = 0.15 * min(max(smile - 0.4, 0) / 0.4, 1) + 0.15 * min(max(down - 0.4, 0) / 0.4, 1)
-    return blink > min(limit + bonus, 0.97)
+    return blink - min(limit + bonus, 0.97)
+
+
+def eyes_closed(s, limit):
+    return eye_margin(s, limit) > 0
 
 
 def eye_zone_sharpness(gray, box):
@@ -302,7 +357,9 @@ def analyze(rgb, detector, blink_limit):
     finder, landmarker = detector
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     h, w = gray.shape
-    faces = find_faces(rgb, finder)
+    t0 = time.perf_counter()
+    faces = find_faces(rgb, finder, landmarker)
+    t_find = time.perf_counter() - t0
 
     if faces:
         biggest = max(f[2] for f in faces)
@@ -315,15 +372,19 @@ def analyze(rgb, detector, blink_limit):
         sharp = max(v for v, _ in measured)
         # глаза проверяем только у тех, кто в резкости
         in_focus = [box for v, box in measured if v >= sharp * FOCUS_RATIO]
+        t0 = time.perf_counter()
         states = [s for s in (face_state(rgb, b, landmarker) for b in in_focus) if s]
-        closed = any(eyes_closed(s, blink_limit) for s in states)
+        t_state = time.perf_counter() - t0
+        margins = [eye_margin(s, blink_limit) for s in states]
+        closed = any(m > 0 for m in margins)
+        eye_worst = max(margins, default=-1.0)
         # открытый рот без улыбки: смех не считаем браком
         mouth = max((s["jawOpen"] for s in states
                      if (s["mouthSmileLeft"] + s["mouthSmileRight"]) / 2 < 0.4), default=0.0)
         best_box = max(measured, key=lambda m: m[0])[1]
         x, y, bw, bh = (max(int(v), 0) for v in best_box)
         gaze, smile = look_and_smile(states, max(getattr(b, "turn", 0.0) for b in in_focus))
-        extra = dict(sharp_eye=eye_zone_sharpness(gray, best_box), gaze=gaze, smile=smile, turn=max(getattr(b, "turn", 0.0) for b in in_focus), exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
+        extra = dict(t_find=t_find, t_state=t_state, eye_margin=eye_worst, found_by=max(faces, key=lambda f: f[2]).how, sharp_eye=eye_zone_sharpness(gray, best_box), gaze=gaze, smile=smile, turn=max(getattr(b, "turn", 0.0) for b in in_focus), exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
                      cropped=any(is_cropped(b, w, h) for b in in_focus))
         extra["faces"] = faces  # чтобы не искать лица второй раз
         return closed, float(sharp), len(faces), int(biggest), len(states), extra
@@ -332,7 +393,7 @@ def analyze(rgb, detector, blink_limit):
     small = cv2.resize(gray, (1600, max(int(1600 * h / w), 8)), interpolation=cv2.INTER_AREA)
     tiles = [laplacian(t) for row in np.array_split(small, 8)
              for t in np.array_split(row, 8, axis=1)]
-    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(sharp_eye=0.0, gaze=0.0, smile=0.0, turn=0.0, exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
+    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(t_find=t_find, t_state=0.0, eye_margin=-1.0, found_by="лиц нет", sharp_eye=0.0, gaze=0.0, smile=0.0, turn=0.0, exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
 
 
 def look_and_smile(states, turn):
@@ -344,6 +405,94 @@ def look_and_smile(states, turn):
     gaze = np.mean([1 - max((s.get(a, 0) + s.get(b, 0)) / 2 for a, b in pairs) for s in states])
     smile = np.mean([(s.get("mouthSmileLeft", 0) + s.get("mouthSmileRight", 0)) / 2 for s in states])
     return float(gaze * (1 - min(turn, 1.0))), float(smile)
+
+
+def judge(f, a):
+    """Решение по кадру: (папка, причина сомнения).
+
+    Явный брак уходит в свою папку. Если показатель лишь чуть хуже порога, или лицо найдено
+    только запасным способом, кадр идёт в «Проверить»: хороший снимок в брак не попадает.
+    """
+    count, sharp = f["count"], f["sharp"]
+    rules = []  # (папка, 2 явно, 1 на грани, 0 нет; пояснение) в порядке важности
+
+    def level(value, limit, sure, text):
+        return 2 if value > sure else 1 if value > limit else 0, text
+
+    # смаз ищем только среди мягких кадров, иначе мешают полосы на фоне и одежде
+    if a.motion and count and sharp < a.face_sharp * 3:
+        rules.append((MOTION_DIR, *level(f["motion"], a.motion, a.motion * 1.15,
+                                         f"смаз {f['motion']:.2f} при пороге {a.motion:.2f}")))
+    if not a.no_blur:
+        limit = a.face_sharp if count else a.scene_sharp
+        rules.append((BLUR_DIR, *level(-sharp, -limit, -limit * 0.8,
+                                       f"резкость {sharp:.0f} при пороге {limit:.0f}")))
+    if a.exposure:
+        rules.append((EXPOSURE_DIR, *level(f["exposure"], a.exposure, a.exposure + 0.1,
+                                           f"экспозиция {f['exposure']:.2f} при пороге {a.exposure:.2f}")))
+    if a.turn:
+        rules.append((TURN_DIR, *level(f["turn"], a.turn, a.turn + 0.15,
+                                       f"поворот головы {f['turn']:.2f} при пороге {a.turn:.2f}")))
+    rules.append((CLOSED_DIR, *level(f["eye_margin"], 0, 0.1,
+                                     f"глаза: запас над порогом {f['eye_margin']:.2f}")))
+    if a.mouth:
+        rules.append((MOUTH_DIR, *level(f["mouth"], a.mouth, a.mouth + 0.1,
+                                        f"рот {f['mouth']:.2f} при пороге {a.mouth:.2f}")))
+    if f["cropped"] and not a.no_crop:
+        rules.append((CROP_DIR, 2, "лицо обрезано"))
+
+    sure = [r for r in rules if r[1] == 2]
+    weak = [r[2] for r in rules if r[1] == 1]
+    by = f.get("found_by", "основной проход")
+    if sure:
+        if by not in ("основной проход", "лиц нет"):
+            return CHECK_DIR, f"лицо найдено запасным способом ({by}): {sure[0][2]}"
+        return sure[0][0], ""
+    if weak:
+        return CHECK_DIR, "на грани: " + "; ".join(weak)
+    return "", ""
+
+
+def report_diagnostics(folder, frames, ok_frames, spent_read, spent_move, workers):
+    """Что и сколько делала программа: этапы, модели, повторные проверки, кадры «Проверить»."""
+    n = len(ok_frames)
+    if not n:
+        return
+    find = sum(f["t_find"] for f in ok_frames)
+    state = sum(f["t_state"] for f in ok_frames)
+    total = spent_read  # чтение уже посчитано в main; анализ берём из кадров
+    how = {}
+    for f in ok_frames:
+        how[f["found_by"]] = how.get(f["found_by"], 0) + 1
+    rechecked = sum(1 for f in ok_frames if f["found_by"] != "основной проход")
+    rescued = sum(1 for f in ok_frames if f["found_by"] not in ("основной проход", "лиц нет"))
+    checked_eyes = sum(1 for f in ok_frames if f["checked"])
+    to_check = [f for f in ok_frames if f["target"] == CHECK_DIR]
+    errors = sum(1 for f in frames if "error" in f)
+    lines = [
+        "— Диагностика —",
+        f"Кадров: проверено {n}, ошибок {errors}. Потоков: {workers}.",
+        f"Время по этапам (сумма по потокам, с): чтение {total:.0f}, поиск лиц {find:.0f}, "
+        f"разбор мимики {state:.0f}, раскладка {spent_move:.0f}.",
+        "Модели: YuNet (поиск лиц) работает, MediaPipe FaceLandmarker (мимика) работает; "
+        "не загрузились: нет.",
+        "Как найдены лица: " + ", ".join(f"{k} — {v}" for k, v in sorted(how.items(), key=lambda x: -x[1])) + ".",
+        f"Повторно проверено запасными проходами: {rechecked} кадров, лицо нашлось в {rescued}.",
+        f"Мимика (глаза, рот) разобрана на {checked_eyes} кадрах.",
+        f"Отправлено в «Проверить»: {len(to_check)}.",
+    ]
+    reasons = {}
+    for f in to_check:
+        key = "запасной способ поиска лица" if f["doubt"].startswith("лицо найдено") else "показатель на грани порога"
+        reasons[key] = reasons.get(key, 0) + 1
+    if reasons:
+        lines.append("Причины: " + ", ".join(f"{k} — {v}" for k, v in reasons.items()) + ".")
+    text = "\n".join(lines)
+    print(text)
+    try:
+        (folder / "smaz_diagnostics.txt").write_text(text + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def preview_dir(folder):
@@ -369,7 +518,7 @@ def save_results(folder, frames, mode, russian):
         old = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         old = []
-    rows = [dict(name=f["path"].name, target=f["target"], mode=mode, ru=russian)
+    rows = [dict(name=f["path"].name, target=f["target"], mode=mode, ru=russian, note=f.get("doubt", ""))
             for f in frames if "error" not in f]
     names = {r["name"] for r in rows}
     # кадры прошлых запусков, которые всё ещё лежат в папках отбора
@@ -430,7 +579,7 @@ def signature(rgb):
 MARKS = {"": (4, "Green"), SIMILAR_DIR: (3, None), MOTION_DIR: (1, "Red"), BLUR_DIR: (1, "Red"),
          CLOSED_DIR: (2, "Yellow"), TURN_DIR: (2, "Purple"), MOUTH_DIR: (2, "Purple"),
          EXPOSURE_DIR: (2, "Blue"), CROP_DIR: (2, "Blue"),
-         "_без_людей": (3, None), "_баланс_белого": (2, "Blue")}
+         "_без_людей": (3, None), "_баланс_белого": (2, "Blue"), CHECK_DIR: (3, "Yellow")}
 RU_LABELS = {"Red": "Красный", "Yellow": "Желтый", "Green": "Зеленый", "Blue": "Синий", "Purple": "Фиолетовый"}
 EMPTY_XMP = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -586,8 +735,16 @@ def main():
     cv2.setNumThreads(1)  # параллелим по фотографиям, а не внутри одной
     cleanup_previews(folder)
     detectors = queue.Queue()  # у каждого потока свой набор моделей
-    for _ in range(workers):
-        detectors.put(make_detector())
+    loading = time.perf_counter()
+    try:
+        for _ in range(workers):
+            detectors.put(make_detector())
+        print(f"Модели загружены за {time.perf_counter() - loading:.1f} с: "
+              "YuNet (поиск лиц), MediaPipe FaceLandmarker (мимика).")
+    except Exception as e:
+        sys.exit("Не удалось загрузить модели поиска лиц: "
+                 f"{e}\nПроверьте интернет (модели скачиваются один раз) и запустите снова. "
+                 "Кадры при этом не трогались и «без людей» не отмечались.")
     print(f"Одновременно обрабатывается фото: {workers}")
 
     def process(path):
@@ -614,6 +771,7 @@ def main():
         if p.is_file() and p.suffix.lower() in {".xmp", ".jpg", ".jpeg"}:
             index.setdefault(p.stem, []).append(p)
     moved_count = 0
+    spent_move = 0.0
 
     def place_frame(f):
         """Раскладывает один решённый кадр (или ставит метку)."""
@@ -638,7 +796,7 @@ def main():
         Серию можно решать, когда она закончилась и после неё есть ещё 15 кадров
         (для баланса белого). В конце анализа решается всё, что осталось.
         """
-        nonlocal settled
+        nonlocal settled, spent_move
         total = len(ok_frames)
         while settled < total:
             end = settled
@@ -670,10 +828,12 @@ def main():
                     if f is not best:
                         f["target"] = SIMILAR_DIR
             for f in ok_frames[settled:end]:
+                began = time.perf_counter()
                 try:
                     place_frame(f)
                 except OSError as e:
                     print(f"{f['path'].name}: не удалось разложить: {e}")
+                spent_move += time.perf_counter() - began
             settled = end
             if moved_count and moved_count % 100 == 0:
                 print(f"Разложено {moved_count}...")
@@ -709,19 +869,9 @@ def main():
                 if not (args.similar and alike >= args.similar):
                     series += 1
                 count, sharp = f["count"], f["sharp"]
-                blurred = not args.no_blur and sharp < (args.face_sharp if count else args.scene_sharp)
-                # смаз ищем только среди мягких кадров, иначе мешают полосы на фоне и одежде
-                moved = bool(args.motion and count and f["motion"] > args.motion
-                             and sharp < args.face_sharp * 3)
                 # размытое лицо важнее глаз: по нему они определяются ненадёжно
-                target = (MOTION_DIR if moved else
-                          BLUR_DIR if blurred else
-                          EXPOSURE_DIR if args.exposure and f["exposure"] > args.exposure else
-                          TURN_DIR if args.turn and f["turn"] > args.turn else
-                          CLOSED_DIR if f["closed"] else
-                          MOUTH_DIR if args.mouth and f["mouth"] > args.mouth else
-                          CROP_DIR if f["cropped"] and not args.no_crop else "")
-                frames.append(dict(path=path, series=series, alike=alike, target=target, **f))
+                target, doubt = judge(f, args)
+                frames.append(dict(path=path, series=series, alike=alike, target=target, doubt=doubt, **f))
                 ok_frames.append(frames[-1])
                 print(f"[{i}/{len(files)}] {path.name}: серия {series}, лиц {count}, резкость {sharp:.0f}")
             except Exception as e:
@@ -736,6 +886,12 @@ def main():
         print(f"Анализ занял {time.perf_counter() - started:.0f} с. В среднем на фото: "
               f"чтение {spent_read / good:.2f} с, анализ {spent_analyze / good:.2f} с.")
 
+    if args.no_people and len(ok_frames) >= 20:
+        empty = sum(1 for f in ok_frames if not f["count"])
+        if empty > 0.8 * len(ok_frames):
+            print(f"ВНИМАНИЕ: лиц не найдено на {empty} из {len(ok_frames)} кадров. "
+                  "Если в съёмке должны быть люди, проверьте ориентацию кадров и результат в отчёте "
+                  "(колонка «как найдено лицо»).")
     print("Анализ закончен. Раскладываю остаток...")
     try:
         settle(True)
@@ -752,15 +908,16 @@ def main():
         report = csv.writer(out, delimiter=";")
         report.writerow(["файл", "серия", "похожесть", "лиц", "ширина лица",
                          "глаза проверены", "глаза закрыты", "резкость", "рот", "смаз",
-                         "лицо обрезано", "экспозиция", "поворот", "взгляд", "улыбка", "сдвиг цвета", "решение", "резкость глаз"])
+                         "лицо обрезано", "экспозиция", "поворот", "взгляд", "улыбка", "сдвиг цвета", "решение", "резкость глаз", "как найдено лицо", "причина сомнения"])
         for f in frames:
             if "error" in f:
-                report.writerow([f["path"].name, *[""] * 15, "ошибка: " + f["error"], ""])
+                report.writerow([f["path"].name, *[""] * 15, "ошибка: " + f["error"], "", "", ""])
                 continue
             report.writerow([f["path"].name, f["series"], number(f["alike"]), f["count"],
                              f["width"], f["checked"], f["closed"], number(f["sharp"]),
                              number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]), number(f["turn"]), number(f["gaze"]), number(f["smile"]), number(f["shift"]),
-                             f["target"] or "оставлено", number(f["sharp_eye"])])
+                             f["target"] or "оставлено", number(f["sharp_eye"]), f["found_by"], f["doubt"]])
+    report_diagnostics(folder, frames, ok_frames, spent_read, spent_move, workers)
     print("Готово: сортировка завершена.")
 
 

@@ -227,7 +227,8 @@ class Content(QWidget):
 MEMO = [("Хороший кадр", 4, "#16a34a", "зелёная"), ("Лишний в серии", 3, "", "без метки"),
         ("Расфокус, смаз", 1, "#ef4444", "красная"), ("Закрытые глаза", 2, "#d97706", "жёлтая"),
         ("Отвернулся, открытый рот", 2, "#a855f7", "фиолетовая"), ("Экспозиция, обрезанное лицо", 2, "#3b82f6", "синяя"),
-        ("Баланс белого", 2, "#3b82f6", "синяя"), ("Кадр без людей", 3, "", "без метки")]
+        ("Баланс белого", 2, "#3b82f6", "синяя"), ("Кадр без людей", 3, "", "без метки"),
+        ("Проверить вручную", 3, "#ca8a04", "жёлтая")]
 
 
 def memo():
@@ -619,8 +620,14 @@ class Window(QScrollArea):
         box.addWidget(label("Проверки кадра целиком и повторов в сериях. Значения применяются при запуске."))
         for key in ("motion", "focus-ratio", "similar", "wb"):
             box.addWidget(self.slider_row(*specs[key]))
-        self.smile = self.check(box, "Лучший кадр серии: улыбка и взгляд в камеру", "Иначе выбирается самый резкий.", True)
-        self.nopeople = self.check(box, "Отбирать кадры без людей", "Переносить кадры, где не найдено ни одного лица.")
+        pair = QHBoxLayout()  # два переключателя в одной строке, между ними широкий промежуток
+        left, right = QVBoxLayout(), QVBoxLayout()
+        pair.addLayout(left, 1)
+        pair.addSpacing(48)
+        pair.addLayout(right, 1)
+        box.addLayout(pair)
+        self.smile = self.check(left, "Лучший кадр серии: улыбка и взгляд в камеру", "Иначе выбирается самый резкий.", True)
+        self.nopeople = self.check(right, "Отбирать кадры без людей", "Переносить кадры, где не найдено ни одного лица.")
         self.collapsible(sharp_box, "sharp", ("motion", "focus-ratio", "similar", "wb"))
 
         box = card(root)
