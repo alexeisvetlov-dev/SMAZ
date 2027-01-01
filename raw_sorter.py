@@ -171,14 +171,69 @@ def make_face(found, scale):
     return face
 
 
+def _detect(finder, img, threshold):
+    """Сырые находки YuNet на изображении img (RGB) с заданным порогом."""
+    finder.setScoreThreshold(threshold)
+    finder.setInputSize((img.shape[1], img.shape[0]))
+    _, found = finder.detect(cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+    return [] if found is None else list(found)
+
+
+def _box_only(found, scale=1.0, dx=0.0, dy=0.0):
+    """Рамка без точек (для запасных проходов: поворот головы там не оценивается)."""
+    face = Face([(found[0] - dx) / scale, (found[1] - dy) / scale, found[2] / scale, found[3] / scale])
+    return face
+
+
 def find_faces(rgb, finder):
-    """Рамки лиц (x, y, ширина, высота) в координатах полного кадра."""
+    """Рамки лиц (x, y, ширина, высота) в координатах полного кадра.
+
+    Сначала обычный проход. Если лиц нет, запасные: мягкий порог, крупное лицо
+    (кадр уменьшен и с полями), кадр повёрнут на 90 и 270 градусов.
+    Кадр считается «без лиц», только если не помогло ничего.
+    """
     h, w = rgb.shape[:2]
     scale = min(1.0, 2000 / max(h, w))
     small = cv2.resize(rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-    finder.setInputSize((small.shape[1], small.shape[0]))
-    _, found = finder.detect(cv2.cvtColor(small, cv2.COLOR_RGB2BGR))
-    return [] if found is None else [make_face(f, scale) for f in found]
+    found = _detect(finder, small, 0.7)
+    if found:
+        finder.setScoreThreshold(0.7)
+        return [make_face(f, scale) for f in found]
+
+    # 1) мягкий порог
+    found = _detect(finder, small, 0.4)
+    if found:
+        finder.setScoreThreshold(0.7)
+        return [make_face(f, scale) for f in found]
+
+    # 2) крупное лицо: уменьшаем кадр и добавляем поля
+    s2 = 640 / max(h, w)
+    tiny = cv2.resize(rgb, (max(int(w * s2), 8), max(int(h * s2), 8)), interpolation=cv2.INTER_AREA)
+    pad = int(max(tiny.shape[:2]) * 0.5)
+    padded = cv2.copyMakeBorder(tiny, pad, pad, pad, pad, cv2.BORDER_REFLECT)
+    found = [f for f in _detect(finder, padded, 0.5)
+             if f[2] * f[3] > 0 and f[0] + f[2] / 2 > 0 and f[1] + f[3] / 2 > 0]
+    if found:
+        finder.setScoreThreshold(0.7)
+        return [_box_only(f, s2, pad, pad) for f in found]
+
+    # 3) кадр лежит на боку
+    for code, back in ((cv2.ROTATE_90_CLOCKWISE, "cw"), (cv2.ROTATE_90_COUNTERCLOCKWISE, "ccw")):
+        turned = cv2.rotate(small, code)
+        found = _detect(finder, turned, 0.5)
+        if found:
+            finder.setScoreThreshold(0.7)
+            sh, sw = small.shape[:2]
+            faces = []
+            for rx, ry, rw, rh in (f[:4] for f in found):
+                if back == "cw":
+                    x, y = ry, sh - rx - rw
+                else:
+                    x, y = sw - ry - rh, rx
+                faces.append(Face([x / scale, y / scale, rh / scale, rw / scale]))
+            return faces
+    finder.setScoreThreshold(0.7)
+    return []
 
 
 def face_state(rgb, box, landmarker):

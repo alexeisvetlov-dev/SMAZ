@@ -1,7 +1,7 @@
 {
-  "version": "5.1.1",
+  "version": "5.1.2",
   "files": {
-    "raw_sorter.py": "10fc15cee296ac61dad5ceff2ddf690fc77ffb0d1b4c15a369165204884f1683",
+    "raw_sorter.py": "b65f5514f438ffd0b39c893bc8880ced8fac9dc7f09a11a7b2b3381791f35875",
     "raw_sorter_app.pyw": "fd1b073a0f232d6045e520800278aa4f3f2fbcc40620086317cb9c92adeb7302",
     "updater.py": "449b7dc856e612b4e085f33d91ec6b437db064a826c7e7220553fe558c1f2007",
     "i18n.py": "9fc4189d73f32f9ac7d8017af6caa2763d67eeba4d45193c3b8ae3608b55b827",
