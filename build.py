@@ -1,5 +1,6 @@
 """Собирает папку dist для установщика. Запуск на Windows 64-bit: python build.py"""
 import io
+import json
 import shutil
 import subprocess
 import urllib.request
@@ -43,4 +44,8 @@ for name in ("raw_sorter.py", "raw_sorter_app.pyw", "updater.py", "i18n.py", "sm
     "https://github.com/opencv/opencv_zoo/raw/main/models/"
     "face_detection_yunet/face_detection_yunet_2023mar.onnx"))
 (dist / "vc_redist.x64.exe").write_bytes(get("https://aka.ms/vs/17/release/vc_redist.x64.exe"))
+# номер версии для установщика берётся из version.json
+version = json.loads((root / "version.json").read_text(encoding="utf-8"))["version"]
+(root / "version.iss").write_text(f'#define AppVersion "{version}"\n', encoding="utf-8-sig")
+print(f"Версия установщика: {version}")
 print("Готово. Теперь откройте installer.iss в Inno Setup и нажмите Compile.")

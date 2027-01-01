@@ -1010,6 +1010,19 @@ class Window(QScrollArea):
             event.ignore()
 
 
+def show_version_in_windows(version):
+    """Чтобы в «Установленных приложениях» был номер после обновлений из программы."""
+    if sys.platform != "win32":
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SMAZ_is1",
+                            0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, version)
+    except OSError:
+        pass  # программа запущена не из установленной копии
+
+
 class Main(QMainWindow):
     """Главное окно с верхним меню."""
     def __init__(self):
@@ -1179,6 +1192,8 @@ if __name__ == "__main__":
     except (OSError, ValueError, KeyError):
         pass  # по умолчанию русский
     window = Main()
+    if Path(__file__).resolve().parent.name.upper() == "SMAZ":  # только установленная копия
+        show_version_in_windows(window.updater.current_version())
     sys.stdout = sys.stderr = Writer(window.page.signals.log)
     window.show()
     sys.exit(app.exec())

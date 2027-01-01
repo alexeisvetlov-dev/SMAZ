@@ -1,8 +1,10 @@
-﻿[Setup]
+﻿#include "version.iss"
+[Setup]
+UninstallDisplayName=SMAZ
 SetupIconFile=smaz.ico
 UninstallDisplayIcon={app}\smaz.ico
 AppName=SMAZ
-AppVersion=1.0
+AppVersion={#AppVersion}
 AppPublisher=Alexei Svetlov
 ; папка без русских букв и с правом записи, чтобы работало обновление
 DefaultDirName={sd}\SMAZ
