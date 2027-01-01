@@ -19,6 +19,29 @@ from PySide6.QtWidgets import (QStyle, QToolTip, QStyledItemDelegate, QComboBox,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 import i18n
+
+
+class NoWheelCombo(QComboBox):
+    """Список не листается колесом мыши, пока не выбран щелчком: колесо прокручивает окно."""
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event):
+        if self.hasFocus() and self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class NoWheelSlider(QSlider):
+    """Ползунок не двигается колесом мыши при прокрутке окна."""
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event):
+        event.ignore()
 from i18n import tr
 
 NAME = "SMAZ (by Alexei Svetlov)"
@@ -560,7 +583,7 @@ class Window(QScrollArea):
         box.addWidget(label("Пресеты", "h2"))
         box.addWidget(label("Сохраните свои настройки под именем и выбирайте их одним щелчком."))
         line = QHBoxLayout()
-        self.presets = QComboBox()
+        self.presets = NoWheelCombo()
         self.presets.setItemDelegate(QStyledItemDelegate(self.presets))  # иначе цвет текста берётся от поля
         self.presets.addItems(sorted(read_json(PRESETS)))
         self.presets.currentIndexChanged.connect(lambda i: self.presets.setStyleSheet(
@@ -608,7 +631,7 @@ class Window(QScrollArea):
         box.addWidget(label("Дополнительно", "h2"))
         line = QHBoxLayout()
         box.addLayout(line)
-        self.mode = QComboBox()
+        self.mode = NoWheelCombo()
         self.mode.addItems(["Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)"])
         self.ru_labels = Switch("Русские названия меток")
         line.addWidget(self.mode, 1)
@@ -738,7 +761,7 @@ class Window(QScrollArea):
         value = label(fmt(start * scale), "value")
         value.setFixedSize(60, 34)
         value.setAlignment(Qt.AlignCenter)
-        slider = QSlider(Qt.Horizontal)
+        slider = NoWheelSlider(Qt.Horizontal)
         slider.setRange(round(low * scale), round(high * scale))
         slider.setValue(round(start * scale))
         slider.setStyleSheet(

@@ -248,6 +248,31 @@ def face_state(rgb, box, landmarker):
     return {s.category_name: s.score for s in result.face_blendshapes[0]}
 
 
+def eyes_closed(s, limit):
+    """Глаза закрыты? Порог повышается там, где модель склонна ошибаться:
+    при широкой улыбке (щёки сужают глаза) и при взгляде вниз (веки опущены)."""
+    if limit > 1:
+        return False  # проверка выключена
+    blink = min(s["eyeBlinkLeft"], s["eyeBlinkRight"])
+    smile = (s.get("mouthSmileLeft", 0) + s.get("mouthSmileRight", 0)) / 2
+    down = (s.get("eyeLookDownLeft", 0) + s.get("eyeLookDownRight", 0)) / 2
+    bonus = 0.15 * min(max(smile - 0.4, 0) / 0.4, 1) + 0.15 * min(max(down - 0.4, 0) / 0.4, 1)
+    return blink > min(limit + bonus, 0.97)
+
+
+def eye_zone_sharpness(gray, box):
+    """Резкость средней части лица (глаза, нос): без волос и фона по краям рамки.
+    Лёгкое сглаживание убирает влияние шума высокого ISO. Пока только для отчёта."""
+    x, y, bw, bh = box
+    x0, x1 = int(x + 0.15 * bw), int(x + 0.85 * bw)
+    y0, y1 = int(y + 0.20 * bh), int(y + 0.75 * bh)
+    zone = gray[max(y0, 0):max(y1, 1), max(x0, 0):max(x1, 1)]
+    if zone.size < 64:
+        return 0.0
+    zone = cv2.resize(zone, (192, 192), interpolation=cv2.INTER_AREA)
+    return laplacian(cv2.GaussianBlur(zone, (3, 3), 0))
+
+
 def is_cropped(box, width, height):
     """Лицо касается края кадра."""
     x, y, bw, bh = box
@@ -291,14 +316,14 @@ def analyze(rgb, detector, blink_limit):
         # глаза проверяем только у тех, кто в резкости
         in_focus = [box for v, box in measured if v >= sharp * FOCUS_RATIO]
         states = [s for s in (face_state(rgb, b, landmarker) for b in in_focus) if s]
-        closed = any(min(s["eyeBlinkLeft"], s["eyeBlinkRight"]) > blink_limit for s in states)
+        closed = any(eyes_closed(s, blink_limit) for s in states)
         # открытый рот без улыбки: смех не считаем браком
         mouth = max((s["jawOpen"] for s in states
                      if (s["mouthSmileLeft"] + s["mouthSmileRight"]) / 2 < 0.4), default=0.0)
         best_box = max(measured, key=lambda m: m[0])[1]
         x, y, bw, bh = (max(int(v), 0) for v in best_box)
         gaze, smile = look_and_smile(states, max(getattr(b, "turn", 0.0) for b in in_focus))
-        extra = dict(gaze=gaze, smile=smile, turn=max(getattr(b, "turn", 0.0) for b in in_focus), exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
+        extra = dict(sharp_eye=eye_zone_sharpness(gray, best_box), gaze=gaze, smile=smile, turn=max(getattr(b, "turn", 0.0) for b in in_focus), exposure=exposure_score(gray[y:y + bh, x:x + bw]), mouth=mouth, motion=motion_score(gray, best_box),
                      cropped=any(is_cropped(b, w, h) for b in in_focus))
         extra["faces"] = faces  # чтобы не искать лица второй раз
         return closed, float(sharp), len(faces), int(biggest), len(states), extra
@@ -307,7 +332,7 @@ def analyze(rgb, detector, blink_limit):
     small = cv2.resize(gray, (1600, max(int(1600 * h / w), 8)), interpolation=cv2.INTER_AREA)
     tiles = [laplacian(t) for row in np.array_split(small, 8)
              for t in np.array_split(row, 8, axis=1)]
-    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(gaze=0.0, smile=0.0, turn=0.0, exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
+    return False, float(np.percentile(tiles, 95)), 0, 0, 0, dict(sharp_eye=0.0, gaze=0.0, smile=0.0, turn=0.0, exposure=exposure_score(gray), mouth=0.0, motion=0.0, cropped=False)
 
 
 def look_and_smile(states, turn):
@@ -458,22 +483,50 @@ def add_to_journal(folder, entry):
     journal.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
 
 
-def remember(folder, source, target, copy):
-    """Записывает перенос в журнал, по которому работает кнопка «Откат»."""
+PENDING = None  # пока идёт раскладка, записи журнала копятся здесь и пишутся пачками
+
+
+def write_journal(folder, new_items):
     journal = folder / "smaz_undo.json"
     try:
         items = json.loads(journal.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         items = []
-    items.append([source.name, target.relative_to(folder).as_posix(), copy])
-    journal.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    items += new_items
+    tmp = journal.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(journal)
 
 
-def move_with_sidecars(path, target_dir, copy):
-    """Переносит RAW вместе с одноимёнными XMP и JPEG, ничего не перезаписывая."""
-    related = [p for p in path.parent.iterdir()
-               if p.is_file() and p != path and p.stem == path.stem
-               and p.suffix.lower() in {".xmp", ".jpg", ".jpeg"}]
+def flush_journal(folder):
+    global PENDING
+    if PENDING:
+        write_journal(folder, PENDING)
+        PENDING.clear()
+
+
+def remember(folder, source, target, copy):
+    """Записывает перенос в журнал, по которому работает кнопка «Откат»."""
+    item = [source.name, target.relative_to(folder).as_posix(), copy]
+    if PENDING is None:
+        write_journal(folder, [item])
+    else:
+        PENDING.append(item)
+        if len(PENDING) >= 50:
+            flush_journal(folder)
+
+
+def move_with_sidecars(path, target_dir, copy, index=None):
+    """Переносит RAW вместе с одноимёнными XMP и JPEG, ничего не перезаписывая.
+
+    index: заранее собранный словарь «имя без расширения -> файлы» (быстрее на больших папках).
+    """
+    if index is not None:
+        related = [p for p in index.get(path.stem, []) if p != path]
+    else:
+        related = [p for p in path.parent.iterdir()
+                   if p.is_file() and p != path and p.stem == path.stem
+                   and p.suffix.lower() in {".xmp", ".jpg", ".jpeg"}]
     target_dir.mkdir(exist_ok=True)
     for src in [path, *related]:
         dst = target_dir / src.name
@@ -553,6 +606,79 @@ def main():
             detectors.put(detector)
 
     frames, previous, series = [], None, 0
+    ok_frames = []  # кадры без ошибок по порядку съёмки
+    settled = 0  # сколько из них уже окончательно решено и разложено
+    lag = 15  # баланс белого сравнивает кадр с соседями: нужно подождать ещё 15 кадров
+    index = {}
+    for p in folder.iterdir():
+        if p.is_file() and p.suffix.lower() in {".xmp", ".jpg", ".jpeg"}:
+            index.setdefault(p.stem, []).append(p)
+    moved_count = 0
+
+    def place_frame(f):
+        """Раскладывает один решённый кадр (или ставит метку)."""
+        nonlocal moved_count
+        if args.dry_run or not f["target"] and not args.marks:
+            return
+        if args.marks:
+            if f["path"].suffix.lower() in JPEG_EXT:
+                print(f"{f['path'].name}: для отдельных JPEG метки не ставятся")
+            else:
+                try:
+                    write_marks(f["path"], f["target"], args.ru_labels)
+                except (OSError, ValueError) as e:
+                    print(f"{f['path'].name}: метка не поставлена: {e}")
+            return
+        move_with_sidecars(f["path"], folder / f["target"], args.copy, index)
+        moved_count += 1
+
+    def settle(final):
+        """Решает судьбу кадров, как только она определена, и сразу раскладывает их.
+
+        Серию можно решать, когда она закончилась и после неё есть ещё 15 кадров
+        (для баланса белого). В конце анализа решается всё, что осталось.
+        """
+        nonlocal settled
+        total = len(ok_frames)
+        while settled < total:
+            end = settled
+            while end < total and ok_frames[end]["series"] == ok_frames[settled]["series"]:
+                end += 1
+            if not final and (end >= total or total < end + lag):
+                break
+            for i in range(settled, end):
+                f = ok_frames[i]
+                if total < 5:
+                    shift = 0.0
+                else:
+                    window = ok_frames[max(i - lag, 0):i + lag + 1]
+                    shift = float(np.linalg.norm(f["color"] - np.median([w["color"] for w in window], axis=0)))
+                f["shift"] = shift
+                if f["target"] == "" and args.no_people and not f["count"]:
+                    f["target"] = NOPEOPLE_DIR
+                elif f["target"] == "" and args.wb and shift > args.wb:
+                    f["target"] = WB_DIR
+            group = [f for f in ok_frames[settled:end] if f["target"] == ""]
+            if args.similar and group:
+                top = max(f["sharp"] for f in group) or 1
+                if args.no_smile:
+                    score = lambda f: (f["checked"], f["sharp"])
+                else:  # взгляд важнее улыбки, резкость тоже учитывается
+                    score = lambda f: (f["checked"], 0.5 * f["gaze"] + 0.3 * f["smile"] + 0.4 * f["sharp"] / top)
+                best = max(group, key=score)
+                for f in group:
+                    if f is not best:
+                        f["target"] = SIMILAR_DIR
+            for f in ok_frames[settled:end]:
+                try:
+                    place_frame(f)
+                except OSError as e:
+                    print(f"{f['path'].name}: не удалось разложить: {e}")
+            settled = end
+            if moved_count and moved_count % 100 == 0:
+                print(f"Разложено {moved_count}...")
+
+    PENDING = []
     waiting, todo, paused = deque(), iter(files), False
     spent_read = spent_analyze = 0.0
     started = time.perf_counter()
@@ -596,11 +722,13 @@ def main():
                           MOUTH_DIR if args.mouth and f["mouth"] > args.mouth else
                           CROP_DIR if f["cropped"] and not args.no_crop else "")
                 frames.append(dict(path=path, series=series, alike=alike, target=target, **f))
+                ok_frames.append(frames[-1])
                 print(f"[{i}/{len(files)}] {path.name}: серия {series}, лиц {count}, резкость {sharp:.0f}")
             except Exception as e:
                 previous = None
                 frames.append(dict(path=path, error=str(e)))
                 print(f"[{i}/{len(files)}] {path.name}: ошибка: {e}")
+            settle(False)
     if STOP.is_set() and len(frames) < len(files):
         print(f"Остановлено: проверено {len(frames)} из {len(files)}. Раскладываю проверенное...")
     good = sum("error" not in f for f in frames)
@@ -608,30 +736,13 @@ def main():
         print(f"Анализ занял {time.perf_counter() - started:.0f} с. В среднем на фото: "
               f"чтение {spent_read / good:.2f} с, анализ {spent_analyze / good:.2f} с.")
 
-    good_frames = [f for f in frames if "error" not in f]
-    for f, shift in zip(good_frames, color_shifts([f["color"] for f in good_frames])):
-        f["shift"] = shift
-        if f["target"] == "" and args.no_people and not f["count"]:
-            f["target"] = NOPEOPLE_DIR
-        elif f["target"] == "" and args.wb and shift > args.wb:
-            f["target"] = WB_DIR
-
-    # в каждой серии из хороших кадров остаётся один лучший
-    if args.similar:
-        groups = {}
-        for f in frames:
-            if f.get("target") == "":
-                groups.setdefault(f["series"], []).append(f)
-        for group in groups.values():
-            top = max(f["sharp"] for f in group) or 1
-            if args.no_smile:
-                score = lambda f: (f["checked"], f["sharp"])
-            else:  # взгляд важнее улыбки, резкость тоже учитывается
-                score = lambda f: (f["checked"], 0.5 * f["gaze"] + 0.3 * f["smile"] + 0.4 * f["sharp"] / top)
-            best = max(group, key=score)
-            for f in group:
-                if f is not best:
-                    f["target"] = SIMILAR_DIR
+    print("Анализ закончен. Раскладываю остаток...")
+    try:
+        settle(True)
+    finally:
+        flush_journal(folder)
+        PENDING = None
+    print(f"Разложено файлов: {moved_count}.")
 
     number = lambda value: f"{value:.2f}".replace(".", ",")
     if frames:
@@ -641,25 +752,16 @@ def main():
         report = csv.writer(out, delimiter=";")
         report.writerow(["файл", "серия", "похожесть", "лиц", "ширина лица",
                          "глаза проверены", "глаза закрыты", "резкость", "рот", "смаз",
-                         "лицо обрезано", "экспозиция", "поворот", "взгляд", "улыбка", "сдвиг цвета", "решение"])
+                         "лицо обрезано", "экспозиция", "поворот", "взгляд", "улыбка", "сдвиг цвета", "решение", "резкость глаз"])
         for f in frames:
             if "error" in f:
-                report.writerow([f["path"].name, *[""] * 15, "ошибка: " + f["error"]])
+                report.writerow([f["path"].name, *[""] * 15, "ошибка: " + f["error"], ""])
                 continue
-            if args.marks and not args.dry_run:
-                if f["path"].suffix.lower() in JPEG_EXT:
-                    print(f"{f['path'].name}: для отдельных JPEG метки не ставятся")
-                else:
-                    try:
-                        write_marks(f["path"], f["target"], args.ru_labels)
-                    except (OSError, ValueError) as e:
-                        print(f"{f['path'].name}: метка не поставлена: {e}")
-            elif f["target"] and not args.dry_run:
-                move_with_sidecars(f["path"], folder / f["target"], args.copy)
             report.writerow([f["path"].name, f["series"], number(f["alike"]), f["count"],
                              f["width"], f["checked"], f["closed"], number(f["sharp"]),
                              number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]), number(f["turn"]), number(f["gaze"]), number(f["smile"]), number(f["shift"]),
-                             f["target"] or "оставлено"])
+                             f["target"] or "оставлено", number(f["sharp_eye"])])
+    print("Готово: сортировка завершена.")
 
 
 if __name__ == "__main__":
