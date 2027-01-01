@@ -76,6 +76,8 @@ def apply_theme(app, theme):
 
 # ключ, название, мин, макс, по умолчанию, знаков, цвет, описание, вправо, влево
 SLIDERS = [
+    ("wb", "Баланс белого", 4, 25, 12, 0, "#db2777", "Отличие цвета от соседних кадров съёмки",
+     "Вправо: только сильный сдвиг цвета", "Влево: даже небольшое отличие"),
     ("turn", "Поворот головы", .2, 1.2, .7, 2, "#0f766e", "Насколько голова отвёрнута от камеры",
      "Вправо: только профиль, глаз не видно", "Влево: даже небольшой поворот"),
     ("exposure", "Экспозиция", 0, .9, .5, 2, "#8b6f47", "Пересвет или недосвет лица (0 = выкл.)",
@@ -199,7 +201,8 @@ class Content(QWidget):
 
 MEMO = [("Хороший кадр", 4, "#16a34a", "зелёная"), ("Лишний в серии", 3, "", "без метки"),
         ("Расфокус, смаз", 1, "#ef4444", "красная"), ("Закрытые глаза", 2, "#d97706", "жёлтая"),
-        ("Отвернулся, открытый рот", 2, "#a855f7", "фиолетовая"), ("Экспозиция, обрезанное лицо", 2, "#3b82f6", "синяя")]
+        ("Отвернулся, открытый рот", 2, "#a855f7", "фиолетовая"), ("Экспозиция, обрезанное лицо", 2, "#3b82f6", "синяя"),
+        ("Баланс белого", 2, "#3b82f6", "синяя"), ("Кадр без людей", 3, "", "без метки")]
 
 
 def memo():
@@ -464,6 +467,12 @@ class Icon(QWidget):
                     angle = math.tau * i / 8
                     self.person(p, 76 + radius * math.cos(angle), radius * math.sin(angle),
                                 int(70 - 45 * self.level))
+        elif k == "wb":  # тёплая и холодная половины, граница смещается
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#f59e0b"))
+            p.drawEllipse(QPointF(58, 23), 17, 17)
+            p.setBrush(QColor("#3b82f6"))
+            p.drawChord(QRectF(41, 6, 34, 34), int((-30 - 60 * self.level) * 16), int((60 + 120 * self.level) * 16))
         elif k == "turn":  # вправо: нос уходит в сторону, дальний глаз прячется
             p.drawEllipse(QPointF(58, 23), 17, 17)
             shift = 14 * self.level
@@ -578,13 +587,14 @@ class Window(QScrollArea):
         self.values = {}
         specs = {spec[0]: spec for spec in SLIDERS}
         box = card(root)
-        box.addWidget(label("Резкость и похожесть", "h2"))
+        box.addWidget(label("Кадр и серии", "h2"))
         sharp_box = box
-        box.addWidget(label("Смаз и повторы в сериях. Значения применяются при запуске."))
-        for key in ("motion", "focus-ratio", "similar"):
+        box.addWidget(label("Проверки кадра целиком и повторов в сериях. Значения применяются при запуске."))
+        for key in ("motion", "focus-ratio", "similar", "wb"):
             box.addWidget(self.slider_row(*specs[key]))
         self.smile = self.check(box, "Лучший кадр серии: улыбка и взгляд в камеру", "Иначе выбирается самый резкий.", True)
-        self.collapsible(sharp_box, "sharp", ("motion", "focus-ratio", "similar"))
+        self.nopeople = self.check(box, "Отбирать кадры без людей", "Переносить кадры, где не найдено ни одного лица.")
+        self.collapsible(sharp_box, "sharp", ("motion", "focus-ratio", "similar", "wb"))
 
         box = card(root)
         box.addWidget(label("Лицо и мимика", "h2"))
@@ -711,13 +721,14 @@ class Window(QScrollArea):
         row.setObjectName("row")
         outer = QHBoxLayout(row)
         toggle = Switch()
-        toggle.setChecked(True)
         content = Content()
         line = QHBoxLayout(content)
         line.setContentsMargins(4, 2, 4, 2)
         outer.addWidget(toggle)
         outer.addWidget(content, 1)
         toggle.toggled.connect(content.switch)
+        toggle.setChecked(True)
+        toggle.setChecked(key != "wb")  # новый критерий по умолчанию выключен
         self.contents[key] = content
         self.toggles[key] = toggle
         name = label(title)
@@ -803,7 +814,7 @@ class Window(QScrollArea):
         return {"sliders": {k: s.value() for k, s in self.sliders.items()},
                 "on": {k: t.isChecked() for k, t in self.toggles.items()},
                 "blocks": {k: b[0].isChecked() for k, b in self.blocks.items()},
-                "mode": self.mode.currentIndex(), "ru_labels": self.ru_labels.isChecked(), "smile": self.smile.isChecked(),
+                "mode": self.mode.currentIndex(), "ru_labels": self.ru_labels.isChecked(), "smile": self.smile.isChecked(), "nopeople": self.nopeople.isChecked(),
                 "crop": self.crop.isChecked(), "copy": self.copy.isChecked(),
                 "dry": self.dry.isChecked(), "folder": self.folder.text()}
 
@@ -812,12 +823,13 @@ class Window(QScrollArea):
             if key in self.sliders:
                 self.sliders[key].setValue(value)
         for key, toggle in self.toggles.items():
-            toggle.setChecked(state.get("on", {}).get(key, True))
+            toggle.setChecked(state.get("on", {}).get(key, key != "wb"))
         for key, (switch, _) in self.blocks.items():
             switch.setChecked(state.get("blocks", {}).get(key, True))
         self.mode.setCurrentIndex(state.get("mode", 0))
         self.ru_labels.setChecked(state.get("ru_labels", False))
         self.smile.setChecked(state.get("smile", True))
+        self.nopeople.setChecked(state.get("nopeople", False))
         for key in ("crop", "copy", "dry"):
             if key in state:
                 getattr(self, key).setChecked(state[key])
@@ -907,6 +919,7 @@ class Window(QScrollArea):
             args += [f"--{key}", str(value)]
         for on, flag in ((self.mode.currentIndex() == 1, "--marks"), (self.ru_labels.isChecked(), "--ru-labels"),
                          (not (self.crop.isChecked() and self.blocks["face"][0].isChecked()), "--no-crop"), (not self.smile.isChecked(), "--no-smile"),
+                         (self.nopeople.isChecked() and self.blocks["sharp"][0].isChecked(), "--no-people"),
                          (self.copy.isChecked(), "--copy"), (self.dry.isChecked(), "--dry-run")):
             if on:
                 args.append(flag)
@@ -1192,6 +1205,7 @@ if __name__ == "__main__":
     except (OSError, ValueError, KeyError):
         pass  # по умолчанию русский
     window = Main()
+    window.updater.cleanup_backups()
     if Path(__file__).resolve().parent.name.upper() == "SMAZ":  # только установленная копия
         show_version_in_windows(window.updater.current_version())
     sys.stdout = sys.stderr = Writer(window.page.signals.log)

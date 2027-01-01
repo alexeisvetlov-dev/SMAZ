@@ -1,11 +1,11 @@
 {
-  "version": "5.0.1",
+  "version": "5.1.0",
   "files": {
-    "raw_sorter.py": "8ceb6d119c39b263d630bcc76e080a20a8072e1732d952a029db8c596eb8592b",
-    "raw_sorter_app.pyw": "895b87b146cd8ae3aa6f24f49560a596508de7d2753daca459f98654dcfd3191",
+    "raw_sorter.py": "10fc15cee296ac61dad5ceff2ddf690fc77ffb0d1b4c15a369165204884f1683",
+    "raw_sorter_app.pyw": "97210b30720f1bfefa0ef15066a6575d0ba68d0347de4b1a055ab138b017a829",
     "updater.py": "b95d8e011fbabc3e7cf5467df5a59d15bea8cd04d6d6e19fd9803da21404bee2",
-    "i18n.py": "b378764e8006ce46874e3b5361f2d7645363dc5c22283df575c8ca4b966e8db9",
+    "i18n.py": "9fc4189d73f32f9ac7d8017af6caa2763d67eeba4d45193c3b8ae3608b55b827",
     "smaz.ico": "55bcbfb5166b7446cdc25a6be56d9482e98a9f73c38dc814c7909503df8fd3b6",
-    "viewer.py": "4e553faee6b02ce566a75796ba905f1d6fddf96806fee7009503f5ac7682e87a"
+    "viewer.py": "ec1430309733d5e89e2e8425fac2cfe448ae05b98c7b5f2952dd266cdd76cf2d"
   }
 }

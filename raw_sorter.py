@@ -33,6 +33,7 @@ RAW_EXT = {".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".sr2", ".raf", ".orf
 FOCUS_RATIO = 0.6  # лицо "в резкости", если не хуже 60% от самого резкого
 CLOSED_DIR, BLUR_DIR = "_закрытые_глаза", "_расфокус"
 SIMILAR_DIR = "_похожие"
+NOPEOPLE_DIR, WB_DIR = "_без_людей", "_баланс_белого"
 PAUSE = threading.Event()  # кнопка «Пауза»
 STOP = threading.Event()  # окно включает его кнопкой «Остановить»
 EXPOSURE_DIR = "_экспозиция"
@@ -322,6 +323,22 @@ def save_preview(folder, path, rgb, faces):
         face.save(directory / f"{path.name}_face.jpg", quality=85)
 
 
+def color_of(rgb):
+    """Цветовой оттенок кадра (оси a, b в LAB) без пересветов и чёрного."""
+    small = cv2.resize(rgb, (200, 134), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
+    middle = lab[(lab[:, 0] > 40) & (lab[:, 0] < 230)]
+    return (middle if len(middle) > 100 else lab)[:, 1:].mean(axis=0)
+
+
+def color_shifts(colors, window=15):
+    """Насколько каждый кадр отличается по цвету от соседних по съёмке."""
+    if len(colors) < 5:
+        return [0.0] * len(colors)
+    return [float(np.linalg.norm(c - np.median(colors[max(i - window, 0):i + window + 1], axis=0)))
+            for i, c in enumerate(colors)]
+
+
 def signature(rgb):
     """Уменьшенный отпечаток кадра для сравнения соседних снимков."""
     small = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), (64, 64),
@@ -332,7 +349,8 @@ def signature(rgb):
 # решение -> (звёзды, цвет метки)
 MARKS = {"": (4, "Green"), SIMILAR_DIR: (3, None), MOTION_DIR: (1, "Red"), BLUR_DIR: (1, "Red"),
          CLOSED_DIR: (2, "Yellow"), TURN_DIR: (2, "Purple"), MOUTH_DIR: (2, "Purple"),
-         EXPOSURE_DIR: (2, "Blue"), CROP_DIR: (2, "Blue")}
+         EXPOSURE_DIR: (2, "Blue"), CROP_DIR: (2, "Blue"),
+         "_без_людей": (3, None), "_баланс_белого": (2, "Blue")}
 RU_LABELS = {"Red": "Красный", "Yellow": "Желтый", "Green": "Зеленый", "Blue": "Синий", "Purple": "Фиолетовый"}
 EMPTY_XMP = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -439,6 +457,8 @@ def main():
     ap.add_argument("--ru-labels", action="store_true", help="русские названия цветных меток")
     ap.add_argument("--workers", type=int, default=0, help="сколько фото сразу, 0 = авто")
     ap.add_argument("--no-smile", action="store_true", help="лучший в серии только по резкости")
+    ap.add_argument("--wb", type=float, default=0, help="порог отличия баланса белого, 0 = выкл.")
+    ap.add_argument("--no-people", action="store_true", help="отбирать кадры без лиц")
     ap.add_argument("--turn", type=float, default=0.7, help="порог поворота головы, 0 = выкл.")
     ap.add_argument("--no-blur", action="store_true", help="не отбирать размытые")
     ap.add_argument("--exposure", type=float, default=0.5, help="порог экспозиции, 0 = выкл.")
@@ -471,6 +491,7 @@ def main():
             current = signature(rgb)
             closed, sharp, count, width, checked, extra = analyze(rgb, detector, args.blink)
             save_preview(folder, path, rgb, extra.pop("faces", []))
+            extra["color"] = color_of(rgb)
             values = dict(closed=closed, sharp=sharp, count=count, width=width, checked=checked, **extra)
             return current, values, read - start, time.perf_counter() - read
         finally:
@@ -532,6 +553,14 @@ def main():
         print(f"Анализ занял {time.perf_counter() - started:.0f} с. В среднем на фото: "
               f"чтение {spent_read / good:.2f} с, анализ {spent_analyze / good:.2f} с.")
 
+    good_frames = [f for f in frames if "error" not in f]
+    for f, shift in zip(good_frames, color_shifts([f["color"] for f in good_frames])):
+        f["shift"] = shift
+        if f["target"] == "" and args.no_people and not f["count"]:
+            f["target"] = NOPEOPLE_DIR
+        elif f["target"] == "" and args.wb and shift > args.wb:
+            f["target"] = WB_DIR
+
     # в каждой серии из хороших кадров остаётся один лучший
     if args.similar:
         groups = {}
@@ -557,10 +586,10 @@ def main():
         report = csv.writer(out, delimiter=";")
         report.writerow(["файл", "серия", "похожесть", "лиц", "ширина лица",
                          "глаза проверены", "глаза закрыты", "резкость", "рот", "смаз",
-                         "лицо обрезано", "экспозиция", "поворот", "взгляд", "улыбка", "решение"])
+                         "лицо обрезано", "экспозиция", "поворот", "взгляд", "улыбка", "сдвиг цвета", "решение"])
         for f in frames:
             if "error" in f:
-                report.writerow([f["path"].name, *[""] * 14, "ошибка: " + f["error"]])
+                report.writerow([f["path"].name, *[""] * 15, "ошибка: " + f["error"]])
                 continue
             if args.marks and not args.dry_run:
                 if f["path"].suffix.lower() in JPEG_EXT:
@@ -574,7 +603,7 @@ def main():
                 move_with_sidecars(f["path"], folder / f["target"], args.copy)
             report.writerow([f["path"].name, f["series"], number(f["alike"]), f["count"],
                              f["width"], f["checked"], f["closed"], number(f["sharp"]),
-                             number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]), number(f["turn"]), number(f["gaze"]), number(f["smile"]),
+                             number(f["mouth"]), number(f["motion"]), f["cropped"], number(f["exposure"]), number(f["turn"]), number(f["gaze"]), number(f["smile"]), number(f["shift"]),
                              f["target"] or "оставлено"])
 
 
