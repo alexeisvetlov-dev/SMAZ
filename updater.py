@@ -51,6 +51,14 @@ def check():
     return info if number(info["version"]) > number(current_version()) else None
 
 
+def cleanup_backups(keep=2):
+    """Оставляет только последние резервные копии."""
+    backups = sorted((p for p in FOLDER.glob("backup_*") if p.is_dir()),
+                     key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in backups[keep:]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
 def install(info):
     # сначала скачиваем и проверяем всё, потом заменяем
     files = {}
@@ -74,3 +82,4 @@ def install(info):
         for name in existed:
             shutil.copy2(backup / name, FOLDER / name)
         raise
+    cleanup_backups()

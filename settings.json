@@ -1,0 +1,38 @@
+{
+ "last": {
+  "sliders": {
+   "motion": 35,
+   "focus-ratio": 60,
+   "similar": 90,
+   "wb": 12,
+   "face-sharp": 80,
+   "exposure": 50,
+   "turn": 70,
+   "blink": 50,
+   "mouth": 30
+  },
+  "on": {
+   "motion": true,
+   "focus-ratio": true,
+   "similar": true,
+   "wb": false,
+   "face-sharp": true,
+   "exposure": true,
+   "turn": true,
+   "blink": true,
+   "mouth": true
+  },
+  "blocks": {
+   "sharp": true,
+   "face": true
+  },
+  "mode": 0,
+  "ru_labels": false,
+  "smile": true,
+  "nopeople": false,
+  "crop": true,
+  "copy": false,
+  "dry": false,
+  "folder": ""
+ }
+}

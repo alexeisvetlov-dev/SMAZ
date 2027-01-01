@@ -770,6 +770,7 @@ class Window(QScrollArea):
         line.addWidget(value)
         line.addLayout(middle, 1)
         line.addWidget(icon)
+        content.switch(toggle.isChecked())
         return row
 
     def check(self, box, title, about, on=False):
@@ -1192,7 +1193,7 @@ class Main(QMainWindow):
             self.page.closeEvent(event)
 
 
-if __name__ == "__main__":
+def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     if sys.platform == "win32":  # чтобы на панели задач был значок SMAZ, а не Python
@@ -1205,9 +1206,23 @@ if __name__ == "__main__":
     except (OSError, ValueError, KeyError):
         pass  # по умолчанию русский
     window = Main()
-    window.updater.cleanup_backups()
+    getattr(window.updater, "cleanup_backups", lambda: None)()  # в старом updater.py её нет
     if Path(__file__).resolve().parent.name.upper() == "SMAZ":  # только установленная копия
         show_version_in_windows(window.updater.current_version())
     sys.stdout = sys.stderr = Writer(window.page.signals.log)
     window.show()
     sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:  # у .pyw нет консоли: показываем ошибку окном и пишем в файл
+        error = traceback.format_exc()
+        try:
+            Path(__file__).with_name("error.log").write_text(error, encoding="utf-8")
+        except OSError:
+            pass
+        app = QApplication.instance() or QApplication(sys.argv)
+        QMessageBox.critical(None, "SMAZ: ошибка запуска", error[-1500:])
+        sys.exit(1)
