@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
 from PySide6.QtGui import QFontMetricsF, QLinearGradient, QIcon, QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import (QToolTip, QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QStyle, QToolTip, QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 import i18n
@@ -36,9 +36,10 @@ QLabel#h2 { font-size: 15px; font-weight: 700; }
 QLabel#value { background: #f0f4fd; border: 1px solid #d5def2; border-radius: 8px; font-weight: 700; }
 QLineEdit, QPlainTextEdit { background: white; border: 1px solid #cfdaf0; border-radius: 10px; padding: 8px; }
 QPushButton { background: white; border: 1px solid #3552e0; border-radius: 10px; padding: 10px 26px; font-weight: 700; }
+QPushButton#section, QPushButton#section:checked { background: transparent; border: none; text-align: left; padding: 2px 0; font-size: 15px; font-weight: 700; }
 QPushButton#go { color: white; border: none; padding: 15px 56px; font-size: 19px; font-weight: 800;
   background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #3b72f6, stop:1 #7b45f0); }
-QPushButton#undo { background: #dc2626; color: white; border: none; font-size: 18px; font-weight: 800; padding: 16px; }
+QPushButton#undo { background: #dc2626; color: white; border: none; font-size: 18px; font-weight: 800; padding: 14px 70px; }
 QPushButton#undo:pressed, QPushButton#undo[busy="true"] { background: #2f343b; }
 QLabel#timer { background: white; color: #111a3a; border-radius: 6px; padding: 1px 8px; font-weight: 700; }
 QLabel#timer:empty { background: transparent; }
@@ -517,10 +518,12 @@ class Window(QScrollArea):
         specs = {spec[0]: spec for spec in SLIDERS}
         box = card(root)
         box.addWidget(label("Резкость и похожесть", "h2"))
+        sharp_box = box
         box.addWidget(label("Смаз и повторы в сериях. Значения применяются при запуске."))
         for key in ("motion", "focus-ratio", "similar"):
             box.addWidget(self.slider_row(*specs[key]))
         self.smile = self.check(box, "Лучший кадр серии: улыбка и взгляд в камеру", "Иначе выбирается самый резкий.", True)
+        self.collapsible(sharp_box)
 
         box = card(root)
         box.addWidget(label("Лицо и мимика", "h2"))
@@ -528,6 +531,7 @@ class Window(QScrollArea):
         for key in ("face-sharp", "exposure", "turn", "blink", "mouth"):
             box.addWidget(self.slider_row(*specs[key]))
         self.crop = self.check(box, "Отбирать обрезанные лица", "Переносить кадры, где лицо обрезано краем кадра.", True)
+        self.collapsible(box)
 
         box = card(root)
         box.addWidget(label("Дополнительно", "h2"))
@@ -571,14 +575,18 @@ class Window(QScrollArea):
         actions.addWidget(self.bar)
         self.view = QPushButton("🖼 Просмотр результатов")
         self.view.clicked.connect(self.show_results)
-        actions.addWidget(self.view)
+        actions.addSpacing(18)
+        buttons = QHBoxLayout()
+        actions.addLayout(buttons)
+        buttons.addWidget(self.view)
+        buttons.addStretch()
         self.undo = QPushButton("↶ ОТКАТ")
         self.undo.setObjectName("undo")
         self.undo.clicked.connect(self.rollback)
-        actions.addWidget(self.undo)
+        buttons.addWidget(self.undo)
         note = label("Возвращает фото из подпапок на прежнее место, а при копировании удаляет копии. Действует для выбранной папки.")
         note.setWordWrap(True)
-        note.setAlignment(Qt.AlignCenter)
+        note.setAlignment(Qt.AlignRight)
         actions.addWidget(note)
 
         box = card(root)
@@ -599,6 +607,26 @@ class Window(QScrollArea):
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.apply_state(read_json(SETTINGS).get("last", {}))
         self.mode_changed(self.mode.currentIndex())
+
+    def collapsible(self, box):
+        """Заголовок блока становится кнопкой, которая сворачивает всё под ним."""
+        title = box.itemAt(0).widget()
+        head = QPushButton(title.text())
+        head.setObjectName("section")
+        head.setCursor(Qt.PointingHandCursor)
+        head.setIcon(self.style().standardIcon(QStyle.SP_ArrowDown))
+        box.replaceWidget(title, head)
+        title.hide()
+        title.deleteLater()
+        body = [box.itemAt(i).widget() for i in range(1, box.count())]
+        head.setCheckable(True)
+
+        def fold(closed):
+            for widget in body:
+                widget.setVisible(not closed)
+            head.setIcon(self.style().standardIcon(QStyle.SP_ArrowRight if closed else QStyle.SP_ArrowDown))
+
+        head.toggled.connect(fold)
 
     def slider_row(self, key, title, low, high, start, digits, color, about, right, left):
         row = QFrame()
@@ -937,9 +965,8 @@ class Main(QMainWindow):
         menu.addAction("Проверить обновления", self.update_program)
         menu.addSeparator()
         menu.addAction("О программе", lambda: self.info(
-            "О программе", NAME + "\n\n" + tr("Сортирует фотографии по резкости, глазам, мимике и похожести.")))
+            "О программе", f"{NAME}\n{tr('Версия')} {updater.current_version()}\n\n" + tr("Сортирует фотографии по резкости, глазам, мимике и похожести.")))
         menu.addAction("Автор", self.author)
-        menu.addAction("Версия", lambda: self.info("Версия", f"{tr('Версия')} {updater.current_version()}"))
         self.new_version = QPushButton("Есть новая версия. Обновить")
         self.new_version.setStyleSheet("background:#2563eb;color:white;border:none;border-radius:6px;padding:3px 12px")
         self.new_version.clicked.connect(self.update_program)
