@@ -4,6 +4,18 @@
 Если перевода нет, показывается русский текст.
 """
 CHANGES = [
+    ("5.2.2", {
+        "ru": [
+            ("Исправлена ошибка при сворачивании блоков",
+             "После обновления в журнале появлялась ошибка при сворачивании и отключении блока «Резкость и похожесть». "
+             "Теперь переключатели «Лучший кадр серии» и «Отбирать кадры без людей» сворачиваются и отключаются вместе с блоком."),
+        ],
+        "en": [
+            ("Fixed an error when collapsing blocks",
+             "After the update an error appeared in the log when collapsing or switching off the \"Sharpness and similarity\" block. "
+             "The \"Best frame of a series\" and \"Select frames without people\" switches now collapse and switch off with the block."),
+        ],
+    }),
     ("5.2.0", {
         "ru": [
             ("Метки для Capture One",

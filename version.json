@@ -1,8 +1,8 @@
 {
-  "version": "5.2.1",
+  "version": "5.2.2",
   "files": {
     "raw_sorter.py": "af7a519f14ec4ff5a434d3f60d9a438c1f257e18b737580f53e89a5652abb657",
-    "raw_sorter_app.pyw": "c430e8a30ba7f5c96c9bab5fb824a06c712f87705e31fe3c645c4f5f28f022ff",
+    "raw_sorter_app.pyw": "e35a6c0737d43bf49930874ab175a9ccc2708f1d788e21af8ee667b5f382197b",
     "updater.py": "449b7dc856e612b4e085f33d91ec6b437db064a826c7e7220553fe558c1f2007",
     "i18n.py": "dc087020b42bf47e16efd19f18e55cb03c33f584a0de56625599ff6d126cb720",
     "smaz.ico": "55bcbfb5166b7446cdc25a6be56d9482e98a9f73c38dc814c7909503df8fd3b6",

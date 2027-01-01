@@ -735,7 +735,15 @@ class Window(QScrollArea):
         box.insertLayout(0, header)
         title.hide()
         title.deleteLater()
-        body = [box.itemAt(i).widget() for i in range(1, box.count())]
+        def widgets_of(item):
+            """Виджеты элемента; у вложенной раскладки (две колонки) берём все виджеты внутри."""
+            if item.widget():
+                return [item.widget()]
+            if item.layout():
+                return [w for i in range(item.layout().count()) for w in widgets_of(item.layout().itemAt(i))]
+            return []  # пустой промежуток
+
+        body = [w for i in range(1, box.count()) for w in widgets_of(box.itemAt(i))]
         head.setCheckable(True)
 
         def fold(closed):
