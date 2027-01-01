@@ -13,8 +13,8 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
-from PySide6.QtGui import QFontMetricsF, QLinearGradient, QIcon, QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtCore import QSize, QEasingCurve, QObject, QPointF, QRectF, Qt, QVariantAnimation, Signal, QUrl
+from PySide6.QtGui import QPixmap, QFontMetricsF, QLinearGradient, QIcon, QAction, QActionGroup, QDesktopServices, QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (QStyle, QToolTip, QStyledItemDelegate, QComboBox, QInputDialog, QProgressBar, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
@@ -37,6 +37,7 @@ QLabel#value { background: #f0f4fd; border: 1px solid #d5def2; border-radius: 8p
 QLineEdit, QPlainTextEdit { background: white; border: 1px solid #cfdaf0; border-radius: 10px; padding: 8px; }
 QPushButton { background: white; border: 1px solid #3552e0; border-radius: 10px; padding: 10px 26px; font-weight: 700; }
 QPushButton#section, QPushButton#section:checked { background: transparent; border: none; text-align: left; padding: 2px 0; font-size: 15px; font-weight: 700; }
+QPushButton#danger { border: 2px solid #ef4444; color: #ef4444; }
 QPushButton#go { color: white; border: none; padding: 15px 56px; font-size: 19px; font-weight: 800;
   background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #3b72f6, stop:1 #7b45f0); }
 QPushButton#undo { background: #dc2626; color: white; border: none; font-size: 18px; font-weight: 800; padding: 14px 70px; }
@@ -329,6 +330,67 @@ class GlowBar(QProgressBar):
             text(self.clock, QPointF(box.center().x() + 12, box.center().y()))
 
 
+class Switch(QCheckBox):
+    """Чекбокс в виде переключателя on/off."""
+    def sizeHint(self):
+        font = self.font()
+        font.setBold(True)
+        width = QFontMetricsF(font).horizontalAdvance(self.text())
+        return QSize(int(width) + (62 if self.text() else 52), 28)
+
+    minimumSizeHint = sizeHint
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setOpacity(1 if self.isEnabled() else .45)
+        on = self.isChecked()
+        track = QRectF(1, (self.height() - 22) / 2, 48, 22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#2563eb" if on else "#b4b9c8"))
+        p.drawRoundedRect(track, 11, 11)
+        font = self.font()
+        font.setPixelSize(11)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor("white"))
+        p.drawText(track.adjusted(8, 0, -8, 0), Qt.AlignVCenter | (Qt.AlignLeft if on else Qt.AlignRight),
+                   "on" if on else "off")
+        p.setPen(QPen(QColor(0, 0, 0, 40), 1))
+        p.setBrush(QColor("white"))
+        p.drawEllipse(QRectF(track.right() - 20 if on else track.left() + 2, track.top() + 2, 18, 18))
+        bold = self.font()
+        bold.setBold(True)
+        p.setFont(bold)
+        p.setPen(self.palette().windowText().color())
+        p.drawText(self.rect().adjusted(58, 0, 0, 0), Qt.AlignVCenter, self.text())
+
+
+def make_icon(kind, color):
+    """Значки кнопок: рисуем сами, чтобы были видны в обеих темах."""
+    picture = QPixmap(32, 32)
+    picture.fill(Qt.transparent)
+    p = QPainter(picture)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor(color), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    shapes = {"down": [[(6, 11), (16, 22), (26, 11)]], "right": [[(11, 6), (22, 16), (11, 26)]],
+              "save": [[(5, 5), (22, 5), (27, 10), (27, 27), (5, 27), (5, 5)], [(10, 5), (10, 12), (20, 12), (20, 5)],
+                       [(9, 27), (9, 18), (23, 18), (23, 27)]],
+              "trash": [[(5, 9), (27, 9)], [(12, 9), (13, 4), (19, 4), (20, 9)], [(8, 9), (10, 28), (22, 28), (24, 9)],
+                        [(13, 14), (13, 23)], [(19, 14), (19, 23)]]}
+    for line in shapes[kind]:
+        p.drawPolyline([QPointF(*point) for point in line])
+    p.end()
+    return QIcon(picture)
+
+
+VIEW_HINT = "Отбракованные кадры с причиной отбора. Любой кадр можно вернуть или убрать обратно."
+UNDO_HINT = "Возвращает фото из подпапок на прежнее место, а при копировании удаляет копии. Действует для выбранной папки."
+
+
 def put(widget, text):
     """Ставит переведённый текст и запоминает русский оригинал."""
     widget.setProperty("ru", text)
@@ -506,14 +568,20 @@ class Window(QScrollArea):
         self.presets.setCurrentIndex(-1)
         self.presets.textActivated.connect(lambda n: self.apply_state(read_json(PRESETS).get(n, {})))
         line.addWidget(self.presets, 1)
-        for text, action in (("Сохранить пресет", self.save_preset), ("Удалить", self.delete_preset)):
+        for text, action, icon, color in (("Сохранить пресет", self.save_preset, "save", "#3b82f6"),
+                                          ("Удалить", self.delete_preset, "trash", "#ef4444")):
             button = QPushButton(text)
+            button.setIcon(make_icon(icon, color))
+            if icon == "trash":
+                button.setObjectName("danger")
             button.clicked.connect(action)
             line.addWidget(button)
         box.addLayout(line)
 
         self.sliders = {}
         self.toggles = {}
+        self.contents = {}
+        self.blocks = {}
         self.values = {}
         specs = {spec[0]: spec for spec in SLIDERS}
         box = card(root)
@@ -523,7 +591,7 @@ class Window(QScrollArea):
         for key in ("motion", "focus-ratio", "similar"):
             box.addWidget(self.slider_row(*specs[key]))
         self.smile = self.check(box, "Лучший кадр серии: улыбка и взгляд в камеру", "Иначе выбирается самый резкий.", True)
-        self.collapsible(sharp_box)
+        self.collapsible(sharp_box, "sharp", ("motion", "focus-ratio", "similar"))
 
         box = card(root)
         box.addWidget(label("Лицо и мимика", "h2"))
@@ -531,7 +599,7 @@ class Window(QScrollArea):
         for key in ("face-sharp", "exposure", "turn", "blink", "mouth"):
             box.addWidget(self.slider_row(*specs[key]))
         self.crop = self.check(box, "Отбирать обрезанные лица", "Переносить кадры, где лицо обрезано краем кадра.", True)
-        self.collapsible(box)
+        self.collapsible(box, "face", ("face-sharp", "exposure", "turn", "blink", "mouth"))
 
         box = card(root)
         box.addWidget(label("Дополнительно", "h2"))
@@ -539,7 +607,7 @@ class Window(QScrollArea):
         box.addLayout(line)
         self.mode = QComboBox()
         self.mode.addItems(["Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)"])
-        self.ru_labels = QCheckBox("Русские названия меток")
+        self.ru_labels = Switch("Русские названия меток")
         line.addWidget(self.mode, 1)
         line.addWidget(self.ru_labels)
         self.help = Help()
@@ -584,10 +652,8 @@ class Window(QScrollArea):
         self.undo.setObjectName("undo")
         self.undo.clicked.connect(self.rollback)
         buttons.addWidget(self.undo)
-        note = label("Возвращает фото из подпапок на прежнее место, а при копировании удаляет копии. Действует для выбранной папки.")
-        note.setWordWrap(True)
-        note.setAlignment(Qt.AlignRight)
-        actions.addWidget(note)
+        self.undo.setToolTip(tr(UNDO_HINT))
+        self.view.setToolTip(tr(VIEW_HINT))
 
         box = card(root)
         line = QHBoxLayout()
@@ -608,14 +674,25 @@ class Window(QScrollArea):
         self.apply_state(read_json(SETTINGS).get("last", {}))
         self.mode_changed(self.mode.currentIndex())
 
-    def collapsible(self, box):
+    def is_on(self, key):
+        return self.toggles[key].isChecked() and all(
+            switch.isChecked() for switch, keys in self.blocks.values() if key in keys)
+
+    def collapsible(self, box, name, keys):
         """Заголовок блока становится кнопкой, которая сворачивает всё под ним."""
         title = box.itemAt(0).widget()
         head = QPushButton(title.text())
         head.setObjectName("section")
         head.setCursor(Qt.PointingHandCursor)
-        head.setIcon(self.style().standardIcon(QStyle.SP_ArrowDown))
-        box.replaceWidget(title, head)
+        head.setIcon(make_icon("down", "#3b82f6"))
+        box.removeWidget(title)
+        header = QHBoxLayout()
+        header.addWidget(head)
+        header.addStretch()
+        switch = Switch()
+        switch.setChecked(True)
+        header.addWidget(switch)
+        box.insertLayout(0, header)
         title.hide()
         title.deleteLater()
         body = [box.itemAt(i).widget() for i in range(1, box.count())]
@@ -624,15 +701,23 @@ class Window(QScrollArea):
         def fold(closed):
             for widget in body:
                 widget.setVisible(not closed)
-            head.setIcon(self.style().standardIcon(QStyle.SP_ArrowRight if closed else QStyle.SP_ArrowDown))
+            head.setIcon(make_icon("right" if closed else "down", "#3b82f6"))
+
+        def power(on):
+            for widget in body[1:]:  # пояснение под заголовком не трогаем
+                widget.setEnabled(on)
+            for key in keys:
+                self.contents[key].switch(on and self.toggles[key].isChecked())
 
         head.toggled.connect(fold)
+        switch.toggled.connect(power)
+        self.blocks[name] = switch, keys
 
     def slider_row(self, key, title, low, high, start, digits, color, about, right, left):
         row = QFrame()
         row.setObjectName("row")
         outer = QHBoxLayout(row)
-        toggle = QCheckBox()
+        toggle = Switch()
         toggle.setChecked(True)
         content = Content()
         line = QHBoxLayout(content)
@@ -640,6 +725,7 @@ class Window(QScrollArea):
         outer.addWidget(toggle)
         outer.addWidget(content, 1)
         toggle.toggled.connect(content.switch)
+        self.contents[key] = content
         self.toggles[key] = toggle
         name = label(title)
         name.setFixedWidth(170)
@@ -683,12 +769,12 @@ class Window(QScrollArea):
         return row
 
     def check(self, box, title, about, on=False):
-        item = QCheckBox(title)
+        item = Switch(title)
         item.setChecked(on)
         item.setStyleSheet("font-weight:700")
         note = label(about)
         note.setObjectName("muted")
-        note.setContentsMargins(24, 0, 0, 0)
+        note.setContentsMargins(58, 0, 0, 0)
         box.addWidget(item)
         box.addWidget(note)
         return item
@@ -723,6 +809,7 @@ class Window(QScrollArea):
     def state(self):
         return {"sliders": {k: s.value() for k, s in self.sliders.items()},
                 "on": {k: t.isChecked() for k, t in self.toggles.items()},
+                "blocks": {k: b[0].isChecked() for k, b in self.blocks.items()},
                 "mode": self.mode.currentIndex(), "ru_labels": self.ru_labels.isChecked(), "smile": self.smile.isChecked(),
                 "crop": self.crop.isChecked(), "copy": self.copy.isChecked(),
                 "dry": self.dry.isChecked(), "folder": self.folder.text()}
@@ -733,6 +820,8 @@ class Window(QScrollArea):
                 self.sliders[key].setValue(value)
         for key, toggle in self.toggles.items():
             toggle.setChecked(state.get("on", {}).get(key, True))
+        for key, (switch, _) in self.blocks.items():
+            switch.setChecked(state.get("blocks", {}).get(key, True))
         self.mode.setCurrentIndex(state.get("mode", 0))
         self.ru_labels.setChecked(state.get("ru_labels", False))
         self.smile.setChecked(state.get("smile", True))
@@ -817,14 +906,14 @@ class Window(QScrollArea):
         args = [folder]
         for key, get in self.values.items():
             value = get()
-            if not self.toggles[key].isChecked():
+            if not self.is_on(key):
                 if key == "face-sharp":
                     args.append("--no-blur")  # порог остаётся: он нужен поиску смаза
                 else:
                     value = 1.01 if key == "blink" else 0
             args += [f"--{key}", str(value)]
         for on, flag in ((self.mode.currentIndex() == 1, "--marks"), (self.ru_labels.isChecked(), "--ru-labels"),
-                         (not self.crop.isChecked(), "--no-crop"), (not self.smile.isChecked(), "--no-smile"),
+                         (not (self.crop.isChecked() and self.blocks["face"][0].isChecked()), "--no-crop"), (not self.smile.isChecked(), "--no-smile"),
                          (self.copy.isChecked(), "--copy"), (self.dry.isChecked(), "--dry-run")):
             if on:
                 args.append(flag)
@@ -1031,6 +1120,8 @@ class Main(QMainWindow):
         for i, text in enumerate(("Переносить в папки", "Оценки и метки для Lightroom (файлы на месте)")):
             self.page.mode.setItemText(i, tr(text))
         self.page.ru_labels.setToolTip(tr(LABEL_HINT))
+        self.page.undo.setToolTip(tr(UNDO_HINT))
+        self.page.view.setToolTip(tr(VIEW_HINT))
         for action in self.findChildren(QAction):
             original = action.property("ru") or action.text()
             if original in i18n.T:

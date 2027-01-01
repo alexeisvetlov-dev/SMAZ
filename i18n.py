@@ -173,6 +173,12 @@ T.update({
 })
 
 
+T.update({
+ 'Отбракованные кадры с причиной отбора. Любой кадр можно вернуть или убрать обратно.': ("Адбракаваныя кадры з прычынай адбору. Любы кадр можна вярнуць або прыбраць назад.",
+  "Rejected shots with the reason. Any shot can be restored or rejected again."),
+})
+
+
 def tr(text):
     if LANG == "ru" or text not in T:
         return text
