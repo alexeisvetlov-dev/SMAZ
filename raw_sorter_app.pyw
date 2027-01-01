@@ -352,13 +352,6 @@ class Switch(QCheckBox):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#2563eb" if on else "#b4b9c8"))
         p.drawRoundedRect(track, 11, 11)
-        font = self.font()
-        font.setPixelSize(11)
-        font.setBold(True)
-        p.setFont(font)
-        p.setPen(QColor("white"))
-        p.drawText(track.adjusted(8, 0, -8, 0), Qt.AlignVCenter | (Qt.AlignLeft if on else Qt.AlignRight),
-                   "on" if on else "off")
         p.setPen(QPen(QColor(0, 0, 0, 40), 1))
         p.setBrush(QColor("white"))
         p.drawEllipse(QRectF(track.right() - 20 if on else track.left() + 2, track.top() + 2, 18, 18))
