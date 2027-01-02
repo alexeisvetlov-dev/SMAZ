@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QStyle, QToolTip, QStyledItemDelegate, QComboBox,
                                QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem, QTextBrowser
+from PySide6.QtWidgets import QDialog, QListWidget, QListWidgetItem, QMenu, QTextBrowser
 import i18n
 
 
@@ -140,6 +140,38 @@ def write_json(path, data):
         path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     except OSError:
         pass
+
+
+PRESET_EXT = ".smazpreset"
+
+
+def clean_state(raw, sliders, toggles, blocks, modes):
+    """Приводит настройки из чужого файла к безопасному виду: только известные поля и допустимые значения.
+    sliders: {ключ: (мин, макс)}. Всё неизвестное отбрасывается, папка не переносится."""
+    if not isinstance(raw, dict):
+        raise ValueError("нет настроек")
+    out = {"sliders": {}, "on": {}, "blocks": {}}
+    for key, (low, high) in sliders.items():
+        value = (raw.get("sliders") or {}).get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            out["sliders"][key] = int(min(max(value, low), high))
+    for key in toggles:
+        value = (raw.get("on") or {}).get(key)
+        if isinstance(value, bool):
+            out["on"][key] = value
+    for key in blocks:
+        value = (raw.get("blocks") or {}).get(key)
+        if isinstance(value, bool):
+            out["blocks"][key] = value
+    mode = raw.get("mode")
+    if isinstance(mode, int) and not isinstance(mode, bool) and 0 <= mode < modes:
+        out["mode"] = mode
+    for key in ("ru_labels", "smile", "nopeople", "crop", "copy", "dry"):
+        if isinstance(raw.get(key), bool):
+            out[key] = raw[key]
+    if not out["sliders"] and not out["on"]:
+        raise ValueError("в файле нет настроек критериев")
+    return out
 
 
 def undo_sort(folder, only=None):
@@ -403,6 +435,7 @@ def make_icon(kind, color):
     shapes = {"down": [[(6, 11), (16, 22), (26, 11)]], "right": [[(11, 6), (22, 16), (11, 26)]],
               "save": [[(5, 5), (22, 5), (27, 10), (27, 27), (5, 27), (5, 5)], [(10, 5), (10, 12), (20, 12), (20, 5)],
                        [(9, 27), (9, 18), (23, 18), (23, 27)]],
+              "bars": [[(6, 9), (26, 9)], [(6, 16), (26, 16)], [(6, 23), (26, 23)]],
               "trash": [[(5, 9), (27, 9)], [(12, 9), (13, 4), (19, 4), (20, 9)], [(8, 9), (10, 28), (22, 28), (24, 9)],
                         [(13, 14), (13, 23)], [(19, 14), (19, 23)]]}
     for line in shapes[kind]:
@@ -411,6 +444,7 @@ def make_icon(kind, color):
     return QIcon(picture)
 
 
+PRESET_MENU_HINT = "Экспорт и импорт пресетов"
 VIEW_HINT = "Отбракованные кадры с причиной отбора. Любой кадр можно вернуть или убрать обратно."
 UNDO_HINT = "Возвращает фото из подпапок на прежнее место, а при копировании удаляет копии. Действует для выбранной папки."
 
@@ -585,7 +619,19 @@ class Window(QScrollArea):
         box.addLayout(line)
 
         box = card(root)
-        box.addWidget(label("Пресеты", "h2"))
+        head = QHBoxLayout()
+        head.addWidget(label("Пресеты", "h2"))
+        self.presets_menu = QPushButton()  # три горизонтальные черты: меню экспорта и импорта пресетов
+        self.presets_menu.setFlat(True)
+        self.presets_menu.setIcon(make_icon("bars", "#64748b"))
+        self.presets_menu.setIconSize(QSize(18, 18))
+        self.presets_menu.setFixedSize(30, 30)
+        self.presets_menu.setCursor(Qt.PointingHandCursor)
+        self.presets_menu.setToolTip(tr(PRESET_MENU_HINT))
+        self.presets_menu.clicked.connect(self.show_presets_menu)
+        head.addWidget(self.presets_menu)
+        head.addStretch()
+        box.addLayout(head)
         box.addWidget(label("Сохраните свои настройки под именем и выбирайте их одним щелчком."))
         line = QHBoxLayout()
         self.presets = NoWheelCombo()
@@ -909,6 +955,80 @@ class Window(QScrollArea):
         self.presets.addItems(sorted(all_presets))
         self.presets.setCurrentText(name)
 
+    def show_presets_menu(self):
+        menu = QMenu(self)
+        menu.addAction(tr("Экспорт пресета..."), self.export_preset)
+        menu.addAction(tr("Импорт пресета..."), lambda: self.import_preset())
+        menu.exec(self.presets_menu.mapToGlobal(self.presets_menu.rect().bottomLeft()))
+
+    def export_preset(self):
+        """Сохраняет выбранный пресет в файл, который можно отправить другому человеку."""
+        name = self.presets.currentText()
+        preset = read_json(PRESETS).get(name)
+        if not name or not preset:
+            QMessageBox.information(self, "SMAZ", tr("Сначала выберите пресет в списке."))
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("Экспорт пресета"), str(Path.home() / f"{name}{PRESET_EXT}"),
+            f"{tr('Пресет SMAZ')} (*{PRESET_EXT})")
+        if not path:
+            return
+        try:
+            import updater
+            version = updater.current_version()
+        except Exception:
+            version = ""
+        data = {"smaz_preset": 1, "name": name, "program_version": version, "settings": preset}
+        try:
+            Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError as e:
+            QMessageBox.warning(self, "SMAZ", str(e))
+            return
+        QMessageBox.information(self, "SMAZ", f"{tr('Пресет сохранён в файл. Отправьте его другому человеку: он откроет его двойным щелчком или через меню Файл → Импорт пресета.')}\n\n{path}")
+
+    def import_preset(self, paths=None):
+        """Добавляет пресеты из файлов .smazpreset и применяет последний из них."""
+        if not paths:
+            paths, _ = QFileDialog.getOpenFileNames(
+                self, tr("Импорт пресета"), str(Path.home()), f"{tr('Пресет SMAZ')} (*{PRESET_EXT});;*")
+        if not paths:
+            return
+        ranges = {k: (s.minimum(), s.maximum()) for k, s in self.sliders.items()}
+        added, failed, last = [], [], None
+        for path in paths:
+            try:
+                data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+                if not isinstance(data, dict) or data.get("smaz_preset") != 1:
+                    raise ValueError("это не файл пресета SMAZ")
+                state = clean_state(data.get("settings"), ranges, self.toggles, self.blocks, self.mode.count())
+                name = re.sub(r"\s+", " ", str(data.get("name") or Path(path).stem)).strip()[:60] or Path(path).stem
+            except (OSError, ValueError) as e:
+                failed.append(f"{Path(path).name}: {e}")
+                continue
+            all_presets = read_json(PRESETS)
+            if name in all_presets and not self.confirm(f"{tr('Пресет с таким названием уже есть. Заменить?')} {name}"):
+                base, n = f"{name} ({tr('импорт')})", 2
+                name = base
+                while name in all_presets:
+                    name, n = f"{base} {n}", n + 1
+            all_presets[name] = state
+            write_json(PRESETS, all_presets)
+            added.append(name)
+            last = name
+        if added:
+            all_presets = read_json(PRESETS)
+            self.presets.clear()
+            self.presets.addItems(sorted(all_presets))
+            self.presets.setCurrentText(last)
+            self.apply_state({**all_presets[last], "folder": self.folder.text()})
+        lines = []
+        if added:
+            lines.append(f"{tr('Добавлено пресетов')}: {len(added)} ({', '.join(added)}).")
+            lines.append(f"{tr('Применён пресет')} «{last}».")
+        if failed:
+            lines.append(tr("Не удалось прочитать:") + "\n" + "\n".join(failed))
+        QMessageBox.information(self, "SMAZ", "\n".join(lines))
+
     def delete_preset(self):
         name = self.presets.currentText()
         if not name or not self.confirm(f"{tr('Удалить пресет?')} {name}"):
@@ -1179,6 +1299,8 @@ class Main(QMainWindow):
         menu = self.menuBar().addMenu("Файл")
         menu.addAction("Выбрать папку...", self.page.browse)
         menu.addAction("Мои съёмки...", self.page.show_sessions)
+        menu.addAction("Экспорт пресета...", self.page.export_preset)
+        menu.addAction("Импорт пресета...", lambda: self.page.import_preset())
         menu.addAction("Выход", self.close)
         settings = self.menuBar().addMenu("Настройки")
         settings.addAction("Очистить кеш...", self.clear_cache)
@@ -1271,6 +1393,7 @@ class Main(QMainWindow):
                                   "Оценки и метки для Capture One (файлы на месте)")):
             self.page.mode.setItemText(i, tr(text))
         self.page.ru_labels.setToolTip(tr(LABEL_HINT))
+        self.page.presets_menu.setToolTip(tr(PRESET_MENU_HINT))
         self.page.undo.setToolTip(tr(UNDO_HINT))
         self.page.view.setToolTip(tr(VIEW_HINT))
         for action in self.findChildren(QAction):
@@ -1354,7 +1477,14 @@ def main():
         show_version_in_windows(window.updater.current_version())
     sys.stdout = sys.stderr = Writer(window.page.signals.log)
     window.show()
-    QTimer.singleShot(400, window.show_release_notes)  # окно уже на экране: диалог встаёт по центру
+    presets = [a for a in sys.argv[1:] if a.lower().endswith(PRESET_EXT)]
+    if presets:  # программу открыли двойным щелчком по файлу пресета
+        def open_presets():
+            window.page.import_preset(presets)
+            window.show_release_notes()
+        QTimer.singleShot(300, open_presets)
+    else:
+        QTimer.singleShot(400, window.show_release_notes)  # окно уже на экране: диалог встаёт по центру
     sys.exit(app.exec())
 
 

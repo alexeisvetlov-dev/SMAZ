@@ -4,6 +4,16 @@
 Если перевода нет, показывается русский текст.
 """
 CHANGES = [
+    ("5.3.0", {
+        "ru": [("Передача пресетов",
+                "Пресет можно сохранить в файл («Файл → Экспорт пресета») и отправить другому человеку. "
+                "Он откроет файл двойным щелчком или через «Файл → Импорт пресета»: пресет добавится в список "
+                "и сразу применит все ваши настройки критериев.")],
+        "en": [("Sharing presets",
+                "A preset can be saved to a file (File > Export preset) and sent to another person. "
+                "They open it by double-clicking or via File > Import preset: the preset is added to the list "
+                "and applies all your criteria settings at once.")],
+    }),
     ("5.2.3", {
         "ru": [("Список «Что нового» обновляется вместе с программой",
                 "Раньше при обновлении из меню этот список не скачивался.")],
