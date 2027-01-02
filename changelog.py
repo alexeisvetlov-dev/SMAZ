@@ -4,15 +4,21 @@
 Если перевода нет, показывается русский текст.
 """
 CHANGES = [
+    ("5.2.3", {
+        "ru": [("Список «Что нового» обновляется вместе с программой",
+                "Раньше при обновлении из меню этот список не скачивался.")],
+        "en": [("The \"What's new\" list now updates with the program",
+                "Before, it was not downloaded when you updated from the menu.")],
+    }),
     ("5.2.2", {
         "ru": [
             ("Исправлена ошибка при сворачивании блоков",
-             "После обновления в журнале появлялась ошибка при сворачивании и отключении блока «Резкость и похожесть». "
+             "После обновления в журнале появлялась ошибка при сворачивании и отключении блока «Кадр и серии». "
              "Теперь переключатели «Лучший кадр серии» и «Отбирать кадры без людей» сворачиваются и отключаются вместе с блоком."),
         ],
         "en": [
             ("Fixed an error when collapsing blocks",
-             "After the update an error appeared in the log when collapsing or switching off the \"Sharpness and similarity\" block. "
+             "After the update an error appeared in the log when collapsing or switching off the \"Frame and bursts\" block. "
              "The \"Best frame of a series\" and \"Select frames without people\" switches now collapse and switch off with the block."),
         ],
     }),
