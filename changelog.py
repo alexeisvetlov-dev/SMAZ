@@ -4,6 +4,17 @@
 Если перевода нет, показывается русский текст.
 """
 CHANGES = [
+    ("5.4.0", {
+        "ru": [("Выключение компьютера после сортировки",
+                "Включается в меню «Настройки». После окончания даётся 30 секунд на отмену."),
+               ("Серии по времени съёмки", "Кадры с паузой больше 10 секунд не объединяются в одну серию."),
+               ("Просмотр результатов", "Рядом с дублем показан лучший кадр серии. Можно вернуть все кадры вкладки одной кнопкой."),
+               ("Размытые кадры без людей", "Для них появился отдельный ползунок в блоке «Кадр и серии».")],
+        "en": [("Shut down after sorting", "Turn it on in the Settings menu. You have 30 seconds to cancel."),
+               ("Series by capture time", "Shots more than 10 seconds apart are no longer grouped."),
+               ("Review results", "The best shot of a series is shown next to a duplicate, and a tab can be restored in one click."),
+               ("Blurred shots without people", "A separate slider in the Frame and bursts block.")],
+    }),
     ("5.3.0", {
         "ru": [("Передача пресетов",
                 "Пресет можно сохранить в файл («Файл → Экспорт пресета») и отправить другому человеку. "

@@ -103,6 +103,8 @@ def apply_theme(app, theme):
 SLIDERS = [
     ("wb", "Баланс белого", 4, 25, 12, 0, "#db2777", "Отличие цвета от соседних кадров съёмки",
      "Вправо: только сильный сдвиг цвета", "Влево: даже небольшое отличие"),
+    ("scene-sharp", "Размытый кадр без людей", 0, 95, 70, 0, "#64748b", "Для пейзажей, предметов и архитектуры",
+     "Вправо: только сильно размытые", "Влево: даже слегка мягкие"),
     ("turn", "Поворот головы", .2, 1.2, .7, 2, "#0f766e", "Насколько голова отвёрнута от камеры",
      "Вправо: только профиль, глаз не видно", "Влево: даже небольшой поворот"),
     ("exposure", "Экспозиция", 0, .9, .5, 2, "#8b6f47", "Пересвет или недосвет лица (0 = выкл.)",
@@ -529,6 +531,15 @@ class Icon(QWidget):
                     angle = math.tau * i / 8
                     self.person(p, 76 + radius * math.cos(angle), radius * math.sin(angle),
                                 int(70 - 45 * self.level))
+        elif k == "scene-sharp":  # горы: вправо размытее
+            r = 5 * self.level
+            for i in range(8 if r > 0.3 else 1):
+                dx, dy = (r * math.cos(math.tau * i / 8), r * math.sin(math.tau * i / 8)) if r > 0.3 else (0, 0)
+                tone = QColor(self.color)
+                tone.setAlpha(60 if r > 0.3 else 255)
+                p.setPen(QPen(tone, 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawPolyline([QPointF(x + dx, y + dy) for x, y in
+                                ((30, 36), (48, 14), (60, 28), (68, 20), (86, 36), (30, 36))])
         elif k == "wb":  # тёплая и холодная половины, граница смещается
             p.setPen(Qt.NoPen)
             p.setBrush(QColor("#f59e0b"))
@@ -655,6 +666,7 @@ class Window(QScrollArea):
         box.addLayout(line)
 
         self.sliders = {}
+        self.shutdown_after = False
         self.toggles = {}
         self.contents = {}
         self.blocks = {}
@@ -664,7 +676,7 @@ class Window(QScrollArea):
         box.addWidget(label("Кадр и серии", "h2"))
         sharp_box = box
         box.addWidget(label("Проверки кадра целиком и повторов в сериях. Значения применяются при запуске."))
-        for key in ("motion", "focus-ratio", "similar", "wb"):
+        for key in ("motion", "scene-sharp", "focus-ratio", "similar", "wb"):
             box.addWidget(self.slider_row(*specs[key]))
         pair = QHBoxLayout()  # два переключателя в одной строке, между ними широкий промежуток
         left, right = QVBoxLayout(), QVBoxLayout()
@@ -674,7 +686,7 @@ class Window(QScrollArea):
         box.addLayout(pair)
         self.smile = self.check(left, "Лучший кадр серии: улыбка и взгляд в камеру", "Иначе выбирается самый резкий.", True)
         self.nopeople = self.check(right, "Отбирать кадры без людей", "Переносить кадры, где не найдено ни одного лица.")
-        self.collapsible(sharp_box, "sharp", ("motion", "focus-ratio", "similar", "wb"))
+        self.collapsible(sharp_box, "sharp", ("motion", "scene-sharp", "focus-ratio", "similar", "wb"))
 
         box = card(root)
         box.addWidget(label("Лицо и мимика", "h2"))
@@ -852,7 +864,7 @@ class Window(QScrollArea):
         slider.valueChanged.connect(moved)
         slider.valueChanged.connect(lambda v: icon.animate(v / (high * scale)))
         self.sliders[key] = slider
-        self.values[key] = lambda: (100 - slider.value() if key == "face-sharp"
+        self.values[key] = lambda: (100 - slider.value() if key in ("face-sharp", "scene-sharp")
                                     else slider.value() / scale)
         middle = QVBoxLayout()
         middle.addWidget(slider)
@@ -1091,6 +1103,7 @@ class Window(QScrollArea):
             if on:
                 args.append(flag)
         self.running = True
+        self.completed = False
         self.remember_state()
         self.undo.setEnabled(False)
         self.view.setEnabled(False)
@@ -1117,6 +1130,7 @@ class Window(QScrollArea):
             raw_sorter.PAUSE = self.pause_event
             sys.argv = ["raw_sorter.py", *args]
             raw_sorter.main()
+            self.completed = not self.stop_event.is_set()
             with open(Path(folder) / "sort_report.csv", encoding="utf-8-sig") as f:
                 total = Counter("ошибка" if r["решение"].startswith("ошибка") else r["решение"]
                                 for r in csv.DictReader(f, delimiter=";"))
@@ -1185,7 +1199,43 @@ class Window(QScrollArea):
         self.pause.setVisible(False)
         self.stop.setVisible(False)
         put(self.status, "● Готово к запуску")
-        QMessageBox.information(self, tr("Готово"), text)
+        # выключаем только после полностью законченной сортировки
+        if self.shutdown_after and getattr(self, "completed", False):
+            self.completed = False
+            self.log.appendPlainText(text)
+            self.countdown()
+        else:
+            QMessageBox.information(self, tr("Готово"), text)
+
+    def countdown(self):
+        """30 секунд на отмену, затем выключение компьютера."""
+        box = QMessageBox(QMessageBox.Warning, "SMAZ", "", parent=self)
+        cancel = box.addButton(tr("Отменить выключение"), QMessageBox.RejectRole)
+        left = [30]
+
+        def tick():
+            box.setText(f"{tr('Сортировка закончена. Компьютер выключится через')} {left[0]} s")
+            if left[0] == 0:
+                box.done(1)
+            left[0] -= 1
+
+        timer = QTimer(box, interval=1000)
+        timer.timeout.connect(tick)
+        tick()
+        timer.start()
+        box.setEscapeButton(cancel)
+        result = box.exec()
+        timer.stop()
+        if result != 1 or box.clickedButton() is cancel or left[0] >= 0:
+            return
+        self.remember_state()
+        self.power_off()
+
+    def power_off(self):
+        if sys.platform != "win32":
+            return
+        # без /f: программы с несохранёнными документами не закрываются принудительно
+        subprocess.run(["shutdown", "/s", "/t", "0"], creationflags=subprocess.CREATE_NO_WINDOW)
 
     def closeEvent(self, event):
         if self.running:  # не даём оборвать перенос файлов
@@ -1303,6 +1353,9 @@ class Main(QMainWindow):
         menu.addAction("Импорт пресета...", lambda: self.page.import_preset())
         menu.addAction("Выход", self.close)
         settings = self.menuBar().addMenu("Настройки")
+        off = settings.addAction("Выключить компьютер после сортировки")
+        off.setCheckable(True)  # не сохраняется: после перезапуска снова выключено
+        off.toggled.connect(lambda on: setattr(self.page, "shutdown_after", on))
         settings.addAction("Очистить кеш...", self.clear_cache)
         menu = settings.addMenu("Язык")
         group = QActionGroup(self)

@@ -91,6 +91,17 @@ def tiff_orientation(data):
 JPEG_EXT = {".jpg", ".jpeg"}
 
 
+def capture_time(path):
+    """Время съёмки из заголовка файла (секунды) или None."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(262_144)
+        found = re.search(rb"(20\d\d):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)\x00", head)
+        return time.mktime((*map(int, found.groups()), 0, 0, -1)) if found else None
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
 def list_photos(folder):
     """RAW и отдельные JPEG. JPEG в паре с RAW отдельно не проверяется: он переносится вместе с ним."""
     photos = [p for p in folder.iterdir() if p.is_file()]
@@ -423,7 +434,7 @@ def judge(f, a):
     if a.motion and count and sharp < a.face_sharp * 3:
         rules.append((MOTION_DIR, *level(f["motion"], a.motion, a.motion * 1.15,
                                          f"смаз {f['motion']:.2f} при пороге {a.motion:.2f}")))
-    if not a.no_blur:
+    if not (count and a.no_blur):  # порог для кадров без людей действует отдельно
         limit = a.face_sharp if count else a.scene_sharp
         rules.append((BLUR_DIR, *level(-sharp, -limit, -limit * 0.8,
                                        f"резкость {sharp:.0f} при пороге {limit:.0f}")))
@@ -518,7 +529,9 @@ def save_results(folder, frames, mode, russian):
         old = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         old = []
-    rows = [dict(name=f["path"].name, target=f["target"], mode=mode, ru=russian, note=f.get("doubt", ""))
+    best = {f["series"]: f["path"].name for f in frames if "error" not in f and not f["target"]}
+    rows = [dict(name=f["path"].name, target=f["target"], mode=mode, ru=russian, note=f.get("doubt", ""),
+                 best=best.get(f["series"]) if f["target"] == SIMILAR_DIR else None)
             for f in frames if "error" not in f]
     names = {r["name"] for r in rows}
     # кадры прошлых запусков, которые всё ещё лежат в папках отбора
@@ -713,6 +726,7 @@ def main():
     ap.add_argument("--marks", action="store_true", help="оценки и метки в XMP вместо переноса")
     ap.add_argument("--ru-labels", action="store_true", help="русские названия цветных меток")
     ap.add_argument("--workers", type=int, default=0, help="сколько фото сразу, 0 = авто")
+    ap.add_argument("--series-gap", type=float, default=10, help="пауза в секундах, начинающая новую серию, 0 = выкл.")
     ap.add_argument("--no-smile", action="store_true", help="лучший в серии только по резкости")
     ap.add_argument("--wb", type=float, default=0, help="порог отличия баланса белого, 0 = выкл.")
     ap.add_argument("--no-people", action="store_true", help="отбирать кадры без лиц")
@@ -763,6 +777,7 @@ def main():
             detectors.put(detector)
 
     frames, previous, series = [], None, 0
+    previous_time = None
     ok_frames = []  # кадры без ошибок по порядку съёмки
     settled = 0  # сколько из них уже окончательно решено и разложено
     lag = 15  # баланс белого сравнивает кадр с соседями: нужно подождать ещё 15 кадров
@@ -866,7 +881,11 @@ def main():
                 spent_analyze += analysis
                 alike = float(np.mean(previous * current)) if previous is not None else 0.0
                 previous = current
-                if not (args.similar and alike >= args.similar):
+                shot = capture_time(path)
+                apart = (args.series_gap and shot is not None and previous_time is not None
+                         and abs(shot - previous_time) > args.series_gap)
+                previous_time = shot
+                if apart or not (args.similar and alike >= args.similar):
                     series += 1
                 count, sharp = f["count"], f["sharp"]
                 # размытое лицо важнее глаз: по нему они определяются ненадёжно

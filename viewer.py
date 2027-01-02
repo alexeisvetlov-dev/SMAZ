@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QPushButton, QVBoxLayout)
+                               QMessageBox, QPushButton, QVBoxLayout)
 
 import raw_sorter
 from i18n import tr
@@ -103,11 +103,16 @@ class Viewer(QDialog):
             widget.setWordWrap(True)
             side.addWidget(widget)
         self.error.setStyleSheet("color:#ef4444")
+        self.best_title, self.best = QLabel(), QLabel()  # лучший кадр той же серии
+        for widget in (self.best_title, self.best):
+            widget.setAlignment(Qt.AlignCenter)
+            side.addWidget(widget)
         side.addStretch()
         self.swap = self.button("", self.toggle)
         keep = self.button(tr("Дальше (Enter)"), self.next)
         side.addWidget(self.swap)
         side.addWidget(keep)
+        side.addWidget(self.button(tr("Вернуть всё в этой вкладке"), self.give_back_all))
         side.addWidget(self.button(tr(done_text), self.finish))
         QShortcut(QKeySequence("Space"), self, self.toggle)
         QShortcut(QKeySequence("Return"), self, self.next)
@@ -150,12 +155,19 @@ class Viewer(QDialog):
         item = self.list.currentItem()
         self.error.setText("")
         self.swap.setEnabled(bool(item))
+        self.best.clear()
+        self.best_title.clear()
         if not item:
             self.info.setText(tr("Отбракованных кадров нет."))
             return
         row = item.data(Qt.UserRole)
         self.big.setPixmap(self.picture(row, "").scaled(400, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         self.face.setPixmap(self.picture(row, "_face"))
+        if row.get("best"):
+            self.best_title.setText(f"{tr('Лучший кадр серии')}: {row['best']}")
+            shot = self.picture({"name": row["best"]}, "")
+            if not shot.isNull():
+                self.best.setPixmap(shot.scaled(260, 180, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         self.info.setText(self.caption(row))
         self.swap.setText(tr("Убрать в отбор (Пробел)") if row.get("returned") else tr("Вернуть кадр (Пробел)"))
         if row.get("mode") == "dry":
@@ -167,6 +179,33 @@ class Viewer(QDialog):
             if not self.list.item(i).isHidden():
                 self.list.setCurrentRow(i)
                 return
+
+    def give_back_all(self):
+        """Возвращает все кадры выбранной вкладки."""
+        items = [self.list.item(i) for i in range(self.list.count())]
+        items = [i for i in items if not i.isHidden() and not i.data(Qt.UserRole).get("returned")
+                 and i.data(Qt.UserRole).get("mode") != "dry"]
+        if not items:
+            return
+        question = f"{tr('Вернуть все кадры этой вкладки?')} ({len(items)})"
+        if QMessageBox.question(self, "SMAZ", question) != QMessageBox.Yes:
+            return
+        failed = 0
+        for item in items:
+            row = item.data(Qt.UserRole)
+            try:
+                place(self.folder, row, rejected=False)
+            except (OSError, ValueError):
+                failed += 1
+                continue
+            row["returned"] = True
+            item.setData(Qt.UserRole, row)
+            item.setText(self.caption(row))
+            self.data = [row if r["name"] == row["name"] else r for r in self.data]
+        (self.cache / "results.json").write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
+        self.show_item()
+        if failed:
+            self.error.setText(f"{tr('Не удалось вернуть:')} {failed}")
 
     def toggle(self):
         item = self.list.currentItem()

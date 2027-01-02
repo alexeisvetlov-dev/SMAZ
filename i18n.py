@@ -213,6 +213,19 @@ T.update({
 })
 
 
+T.update({
+ "Размытый кадр без людей": ("Размыты кадр без людзей", "Blurred shot without people"),
+ "Для пейзажей, предметов и архитектуры": ("Для краявідаў, прадметаў і архітэктуры", "For landscapes, objects and architecture"),
+ "Выключить компьютер после сортировки": ("Выключыць камп’ютар пасля сартавання", "Shut down the computer after sorting"),
+ "Отменить выключение": ("Скасаваць выключэнне", "Cancel shutdown"),
+ "Сортировка закончена. Компьютер выключится через": ("Сартаванне скончана. Камп’ютар выключыцца праз", "Sorting is done. The computer will shut down in"),
+ "Лучший кадр серии": ("Лепшы кадр серыі", "Best shot of the series"),
+ "Вернуть всё в этой вкладке": ("Вярнуць усё ў гэтай укладцы", "Restore all in this tab"),
+ "Вернуть все кадры этой вкладки?": ("Вярнуць усе кадры гэтай укладкі?", "Restore all shots in this tab?"),
+ "Не удалось вернуть:": ("Не ўдалося вярнуць:", "Could not restore:"),
+})
+
+
 def tr(text):
     if LANG == "ru" or text not in T:
         return text
